@@ -2,7 +2,7 @@
  * The API of the web, without Netlify: each function of netlify/functions calls one of these with its dependencies.
  *
  * Security:
- * - Login: mail and web_password of the environment variables (the .env of the project in local). There is no sign up.
+ * - Login: web_password of the environment variables (the account is its mail) (the .env of the project in local). There is no sign up.
  *   The password of Garmin is not here: only the sync of the PC uses it, to log in to Garmin.
  * - Login: 5 wrong passwords from an IP lock it 15 min; 30 wrong ones in an hour from anywhere lock the login 15 min.
  * - Session: signed cookie (see session.ts); logout revokes every session, and so does changing the password.
@@ -162,15 +162,12 @@ export async function handleLogin(request: Request, deps: Deps): Promise<Respons
     if (!sameOriginWrite(request)) return json(403, { detail: 'Petición no permitida.' })
 
     const raw = await readBody(request)
-    let mail: unknown
+    // Only the password of the web: the account is the mail of the environment
     let password: unknown
     try {
-        ;({ mail, password } = JSON.parse(raw ?? ''))
+        ;({ password } = JSON.parse(raw ?? ''))
     } catch {
-        mail = password = null
-    }
-    if (typeof mail !== 'string' || mail.trim().length === 0 || mail.length > 256) {
-        return json(422, { detail: 'Email no válido.' })
+        password = null
     }
     if (typeof password !== 'string' || password.length === 0 || password.length > 256) {
         return json(422, { detail: 'Contraseña no válida.' })
@@ -187,13 +184,10 @@ export async function handleLogin(request: Request, deps: Deps): Promise<Respons
         return json(429, { detail: `Demasiados intentos. Prueba en ${Math.ceil((lockedUntil - now) / 60)} min.` })
     }
 
-    // Both compared always: the answer takes the same whether the mail or the password is wrong
-    const rightMail = sameSecret(normalizeMail(mail), normalizeMail(deps.env.mail))
-    const rightPassword = sameSecret(password, deps.env.webPassword)
-    if (!(rightMail && rightPassword)) {
+    if (!sameSecret(password, deps.env.webPassword)) {
         await deps.kv.set(ipKey, registerFail(ipAttempts, now, LOGIN_MAX_FAILS, LOGIN_LOCK))
         await deps.kv.set('auth/attempts/global', registerFail(globalAttempts, now, LOGIN_GLOBAL_MAX_FAILS, 60 * 60))
-        return json(401, { detail: 'Email o contraseña incorrectos.' })
+        return json(401, { detail: 'Contraseña incorrecta.' })
     }
 
     await deps.kv.set(ipKey, { fails: 0, first: now, lockedUntil: 0 })

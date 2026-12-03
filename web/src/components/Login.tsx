@@ -2,7 +2,6 @@ import { FormEvent, useState } from 'react'
 import { api } from '../api'
 
 export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
-    const [mail, setMail] = useState('')
     const [password, setPassword] = useState('')
     const [error, setError] = useState<string | null>(null)
     const [sending, setSending] = useState(false)
@@ -12,7 +11,7 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
         setSending(true)
         setError(null)
         try {
-            await api('/api/login', { method: 'POST', body: { mail, password } })
+            await api('/api/login', { method: 'POST', body: { password } })
             setPassword('')
             onLoggedIn()
         } catch (err) {
@@ -25,29 +24,19 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
     return (
         <section className="card card-narrow">
             <h1>Entrar</h1>
-            <p className="muted">Con el mail y la contraseña de tu cuenta de Garmin (los del archivo .env).</p>
+            <p className="muted">Con la contraseña de la web (web_password), no la de Garmin.</p>
             {error && (
                 <div className="alert" role="alert">
                     {error}
                 </div>
             )}
             <form onSubmit={submit}>
-                <label htmlFor="mail">Email</label>
-                <input
-                    id="mail"
-                    type="email"
-                    autoComplete="username"
-                    autoFocus
-                    maxLength={256}
-                    required
-                    value={mail}
-                    onChange={(event) => setMail(event.target.value)}
-                />
                 <label htmlFor="password">Contraseña</label>
                 <input
                     id="password"
                     type="password"
                     autoComplete="current-password"
+                    autoFocus
                     maxLength={256}
                     required
                     value={password}

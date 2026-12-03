@@ -72,7 +72,7 @@ function signed(path: string, body: unknown, { timestamp = String(clock), secret
 async function login(): Promise<string> {
     const { handleLogin } = await import('../netlify/lib/handlers')
     const response = await handleLogin(
-        new Request(`${ORIGIN}/api/login`, { method: 'POST', body: JSON.stringify({ mail: MAIL, password: PASSWORD }), headers: { origin: ORIGIN, 'x-requested-with': 'garmin-tracker' } }),
+        new Request(`${ORIGIN}/api/login`, { method: 'POST', body: JSON.stringify({ password: PASSWORD }), headers: { origin: ORIGIN, 'x-requested-with': 'garmin-tracker' } }),
         deps,
     )
     return (response.headers.get('set-cookie') ?? '').split(';')[0]

@@ -31,7 +31,7 @@ web_password=la-contraseña-para-entrar-en-la-web
 ```
 
 - `mail` y `password`: el sincronizador entra en Garmin con ellos desde el PC. La contraseña de Garmin no sale del PC: ni la web ni Netlify la tienen.
-- `mail` y `web_password`: el login de la web. Usa una contraseña distinta de la de Garmin.
+- `web_password`: la contraseña para entrar en la web (solo pide esa). Usa una distinta de la de Garmin.
 - Las claves internas (la firma de cada subida y la de la sesión) se calculan a partir de `mail` y `web_password`, en el PC y en la web, así que no hay nada más que configurar. Si cambias `web_password`, se cierran todas las sesiones de la web.
 - Si la contraseña tiene `#` o espacios al principio o al final, ponla entre comillas: `password="mi#clave"`.
 - Opcional: `weekly_goal=80000` cambia el objetivo semanal de pasos (70.000 si no está).
@@ -50,7 +50,7 @@ npm run dev                  la web y su API en http://localhost:8888 (déjala a
 npm run sync                 entra en Garmin con el .env y sube los datos (la primera vez, 90 días)
 ```
 
-Abre http://localhost:8888 y entra con el `mail` y la `web_password` del `.env`. En local los datos se guardan en `web/.local-data/` (solo se leen a través de la API, con el login).
+Abre http://localhost:8888 y entra con la `web_password` del `.env` (solo la contraseña). En local los datos se guardan en `web/.local-data/` (solo se leen a través de la API, con el login).
 
 Si tienes la verificación en dos pasos de Garmin, la primera sincronización te pedirá el código. Después la sesión de Garmin queda guardada (cifrada) y no lo vuelve a pedir.
 

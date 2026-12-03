@@ -44,7 +44,7 @@ function cookieOf(response: Response): string {
 }
 
 async function login(): Promise<string> {
-    const response = await handleLogin(browserPost('/api/login', { mail: MAIL, password: PASSWORD }), deps)
+    const response = await handleLogin(browserPost('/api/login', { password: PASSWORD }), deps)
     expect(response.status).toBe(200)
     return cookieOf(response)
 }
@@ -71,7 +71,7 @@ describe('keys from the mail and password', () => {
 
 describe('login and session', () => {
     it('logs in with the right password and sets a secure cookie', async () => {
-        const response = await handleLogin(browserPost('/api/login', { mail: MAIL, password: PASSWORD }), deps)
+        const response = await handleLogin(browserPost('/api/login', { password: PASSWORD }), deps)
         const setCookie = response.headers.get('set-cookie') ?? ''
 
         expect(response.status).toBe(200)
@@ -83,24 +83,24 @@ describe('login and session', () => {
     })
 
     it('rejects writes from another site or without the header (CSRF)', async () => {
-        const otherSite = request('/api/login', { method: 'POST', body: JSON.stringify({ mail: MAIL, password: PASSWORD }), headers: { origin: 'https://evil.example', 'x-requested-with': 'garmin-tracker' } })
-        const noHeader = request('/api/login', { method: 'POST', body: JSON.stringify({ mail: MAIL, password: PASSWORD }), headers: { origin: ORIGIN } })
+        const otherSite = request('/api/login', { method: 'POST', body: JSON.stringify({ password: PASSWORD }), headers: { origin: 'https://evil.example', 'x-requested-with': 'garmin-tracker' } })
+        const noHeader = request('/api/login', { method: 'POST', body: JSON.stringify({ password: PASSWORD }), headers: { origin: ORIGIN } })
 
         expect((await handleLogin(otherSite, deps)).status).toBe(403)
         expect((await handleLogin(noHeader, deps)).status).toBe(403)
     })
 
     it('locks the IP after 5 wrong passwords, even with the right one', async () => {
-        for (let i = 0; i < 5; i++) expect((await handleLogin(browserPost('/api/login', { mail: MAIL, password: 'mal' }), deps)).status).toBe(401)
+        for (let i = 0; i < 5; i++) expect((await handleLogin(browserPost('/api/login', { password: 'mal' }), deps)).status).toBe(401)
 
-        expect((await handleLogin(browserPost('/api/login', { mail: MAIL, password: PASSWORD }), deps)).status).toBe(429)
+        expect((await handleLogin(browserPost('/api/login', { password: PASSWORD }), deps)).status).toBe(429)
 
         clock += 16 * 60 * 1000
-        expect((await handleLogin(browserPost('/api/login', { mail: MAIL, password: PASSWORD }), deps)).status).toBe(200)
+        expect((await handleLogin(browserPost('/api/login', { password: PASSWORD }), deps)).status).toBe(200)
     })
 
     it('stores only a hash of the IP', async () => {
-        await handleLogin(browserPost('/api/login', { mail: MAIL, password: 'mal' }), deps)
+        await handleLogin(browserPost('/api/login', { password: 'mal' }), deps)
         expect([...deps.kv.data.keys()].join(' ')).not.toContain(deps.ip)
     })
 
@@ -145,11 +145,12 @@ describe('login and session', () => {
         expect((await handleSteps(request('/api/steps', { cookie: second }), deps)).status).toBe(401)
     })
 
-    it('accepts the mail with other capitals and spaces, but not another mail', async () => {
-        expect((await handleLogin(browserPost('/api/login', { mail: ' YO@example.com', password: PASSWORD }), deps)).status).toBe(200)
-        const other = await handleLogin(browserPost('/api/login', { mail: 'otro@example.com', password: PASSWORD }), deps)
-        expect(other.status).toBe(401)
-        expect((await other.json()).detail).toBe('Email o contraseña incorrectos.')
+    it('asks only for the password of the web', async () => {
+        expect((await handleLogin(browserPost('/api/login', { password: PASSWORD }), deps)).status).toBe(200)
+        const wrong = await handleLogin(browserPost('/api/login', { password: 'otra' }), deps)
+        expect(wrong.status).toBe(401)
+        expect((await wrong.json()).detail).toBe('Contraseña incorrecta.')
+        expect((await handleLogin(browserPost('/api/login', {}), deps)).status).toBe(422)
     })
 
     it('changing the password ends the sessions', async () => {
