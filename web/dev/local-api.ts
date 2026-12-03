@@ -23,6 +23,7 @@ const ROUTES: Record<string, { method: string; handler: string }> = {
     '/api/steps': { method: 'GET', handler: 'handleSteps' },
     '/api/ingest': { method: 'POST', handler: 'handleIngest' },
     '/api/refresh': { method: 'POST', handler: 'handleRefresh' },
+    '/api/history': { method: 'POST', handler: 'handleHistory' },
 }
 
 const SYNC_TIMEOUT_MS = 3 * 60 * 1000

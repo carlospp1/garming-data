@@ -227,3 +227,36 @@ describe('the web reads Garmin by itself', () => {
         expect(garmin.state.calls).toEqual([])
     })
 })
+
+describe('the history from the dashboard', () => {
+    const post = (path: string, cookie: string) => new Request(`${ORIGIN}${path}`, { method: 'POST', headers: { cookie, origin: ORIGIN, 'x-requested-with': 'garmin-tracker' } })
+
+    it('says how much is missing and fills it 14 days per request', async () => {
+        const { handleHistory } = await import('../netlify/lib/handlers')
+        deps.env.garminPassword = GARMIN_PASSWORD
+        const cookie = await login()
+        await refresh(cookie)
+
+        const steps = async () => (await handleSteps(new Request(`${ORIGIN}/api/steps?days=90`, { headers: { cookie } }), deps)).json()
+        expect((await steps()).history.pending).toBe(true)
+
+        let progress = (await steps()).history
+        let requests = 0
+        while (progress.pending && requests < 10) {
+            const response = await handleHistory(post('/api/history', cookie), deps)
+            expect(response.status).toBe(200)
+            progress = (await response.json()).history
+            requests++
+        }
+        expect(progress).toEqual({ filled: 90, total: 90, pending: false })
+        expect([...deps.kv.data.keys()].filter((key) => key.startsWith('steps/day/'))).toHaveLength(90)
+        expect((await steps()).days).toHaveLength(90)
+    })
+
+    it('needs a session; on the PC (or without reading Garmin) there is nothing to fill', async () => {
+        const { handleHistory } = await import('../netlify/lib/handlers')
+        expect((await handleHistory(post('/api/history', ''), deps)).status).toBe(401)
+        const response = await handleHistory(post('/api/history', await login()), deps)
+        expect(await response.json()).toEqual({ history: null })
+    })
+})

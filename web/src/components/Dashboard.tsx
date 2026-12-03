@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError, StepsResponse } from '../api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, ApiError, HistoryProgress, StepsResponse } from '../api'
 import { syncedAgo } from '../lib/format'
 import DaySection from './DaySection'
 import HistorySection from './HistorySection'
@@ -16,6 +16,9 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
     const [refreshing, setRefreshing] = useState(false)
     const [notice, setNotice] = useState<Notice | null>(null)
     const [, setClock] = useState(0)
+    const [filling, setFilling] = useState<HistoryProgress | null>(null)
+    // One filling at a time, and none again after a failure (until the page is reloaded)
+    const historyRun = useRef<'idle' | 'running' | 'failed'>('idle')
 
     // Everything at once (90 days): the period of the history changes without waiting
     const load = useCallback(async () => {
@@ -33,6 +36,30 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
     useEffect(() => {
         load()
     }, [load])
+
+    // The history the web has not read from Garmin yet: 14 days per request, one after another, then everything reloads
+    useEffect(() => {
+        if (!data?.history?.pending || historyRun.current !== 'idle') return
+        historyRun.current = 'running'
+        ;(async () => {
+            let progress: HistoryProgress | null = data.history ?? null
+            setFilling(progress)
+            try {
+                for (let piece = 0; piece < 10 && progress?.pending; piece++) {
+                    progress = (await api<{ history: HistoryProgress | null }>('/api/history', { method: 'POST' })).history
+                    setFilling(progress)
+                }
+                historyRun.current = 'idle'
+            } catch (err) {
+                historyRun.current = 'failed'
+                if (err instanceof ApiError && err.status === 401) return onSessionExpired()
+                setNotice({ kind: 'error', text: (err as Error).message })
+            } finally {
+                setFilling(null)
+            }
+            await load()
+        })()
+    }, [data, load, onSessionExpired])
 
     // "Sincronizado hace X min" stays true
     useEffect(() => {
@@ -75,6 +102,14 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
                     <p className={`notice notice-${notice.kind}`}>
                         <Icon name={NOTICE_ICON[notice.kind]} size={18} />
                         <span>{notice.text}</span>
+                    </p>
+                )}
+                {filling && (
+                    <p className="notice notice-info">
+                        <Icon name="refresh" size={18} className="spin" />
+                        <span>
+                            Trayendo tu histórico de Garmin: {filling.filled} de {filling.total} días…
+                        </span>
                     </p>
                 )}
                 {/* The automatic reading of Garmin (every 15 min) failed: it says what to do */}

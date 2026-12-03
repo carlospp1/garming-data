@@ -240,7 +240,8 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
     const meta = await deps.kv.get<SyncMeta>('sync/meta')
     const garmin = await deps.kv.get<GarminStatus>('garmin/status')
     const garminError = garmin && !garmin.ok ? (garmin.error ?? null) : null
-    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null, garmin_error: garminError }, { 'Set-Cookie': cookie })
+    const history = await historyProgress(deps)
+    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null, garmin_error: garminError, history }, { 'Set-Cookie': cookie })
 
     // The range asked for, the week of the latest day synced (today on the Garmin timezone) and the day before it,
     // each day read once
@@ -281,6 +282,7 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
             },
             last_sync_at: meta.last_sync_at,
             garmin_error: garminError,
+            history,
         },
         { 'Set-Cookie': cookie },
     )
@@ -318,15 +320,8 @@ export async function readGarmin(deps: Deps, backfill = false): Promise<{ ok: bo
         const days = await fetchDates(client, datesEndingAt(today, GARMIN_DAYS), timeZone)
         await saveDays(deps, days)
 
-        if (backfill || Date.now() - started < BACKFILL_IF_UNDER_MS) {
-            const oldest = datesEndingAt(today, HISTORY_DAYS)[0]
-            const filledFrom = (await deps.kv.get<string>('garmin/history_from')) ?? days[0].date
-            if (filledFrom > oldest) {
-                const before = datesEndingAt(filledFrom, BACKFILL_DAYS + 1).slice(0, -1).filter((date) => date >= oldest)
-                await saveDays(deps, await fetchDates(client, before, timeZone))
-                await deps.kv.set('garmin/history_from', before[0])
-            }
-        }
+        if (!(await deps.kv.get<string>('garmin/history_from'))) await deps.kv.set('garmin/history_from', days[0].date)
+        if (backfill || Date.now() - started < BACKFILL_IF_UNDER_MS) await backfillChunk(deps, client, today, timeZone)
         await deps.kv.set('garmin/status', { ok: true, at } satisfies GarminStatus)
         const latest = days[days.length - 1]
         return { ok: true, message: `Actualizado desde Garmin. Hoy: ${new Intl.NumberFormat('es-ES', { useGrouping: 'always' }).format(latest.total)} pasos.` }
@@ -335,6 +330,49 @@ export async function readGarmin(deps: Deps, backfill = false): Promise<{ ok: bo
         await deps.kv.set('garmin/status', { ok: false, at, error: message } satisfies GarminStatus)
         return { ok: false, message }
     }
+}
+
+/** The days of the history the web has read from Garmin, of HISTORY_DAYS; null when it does not read Garmin. */
+async function historyProgress(deps: Deps): Promise<{ filled: number; total: number; pending: boolean } | null> {
+    if (deps.runSync || !(await deps.kv.get('garmin/status'))) return null
+    const today = todayIn(deps.env.timeZone || DEFAULT_TIME_ZONE, deps.now())
+    const oldest = datesEndingAt(today, HISTORY_DAYS)[0]
+    const from = (await deps.kv.get<string>('garmin/history_from')) ?? today
+    const filled = Math.min(Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${(from < oldest ? oldest : from)}T00:00:00Z`)) / 86_400_000) + 1, HISTORY_DAYS)
+    return { filled, total: HISTORY_DAYS, pending: from > oldest }
+}
+
+/** BACKFILL_DAYS days older than those the web has, until the history has HISTORY_DAYS. */
+async function backfillChunk(deps: Deps, client: GarminClient, today: string, timeZone: string): Promise<void> {
+    const oldest = datesEndingAt(today, HISTORY_DAYS)[0]
+    const filledFrom = (await deps.kv.get<string>('garmin/history_from')) ?? today
+    if (filledFrom <= oldest) return
+    const before = datesEndingAt(filledFrom, BACKFILL_DAYS + 1).slice(0, -1).filter((date) => date >= oldest)
+    await saveDays(deps, await fetchDates(client, before, timeZone))
+    await deps.kv.set('garmin/history_from', before[0])
+}
+
+/** One more piece of the history (the dashboard asks for them one after another until it has the 90 days). */
+export async function handleHistory(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+    if (!sameOriginWrite(request)) return json(403, { detail: 'Petición no permitida.' })
+    const cookie = await authenticate(request, deps)
+    if (!cookie) return json(401, { detail: 'Sesión no iniciada o caducada.' }, { 'Set-Cookie': clearSessionCookie() })
+
+    const before = await historyProgress(deps)
+    if (!before?.pending) return json(200, { history: before }, { 'Set-Cookie': cookie })
+
+    try {
+        const { sync } = await keysOf(deps.env)
+        const timeZone = deps.env.timeZone || DEFAULT_TIME_ZONE
+        const credentials = deps.env.garminPassword ? { mail: deps.env.mail, password: deps.env.garminPassword } : undefined
+        const client = await GarminClient.open(deps.kv, sync, deps.fetch ?? fetch, deps.now, credentials)
+        await backfillChunk(deps, client, todayIn(timeZone, deps.now()), timeZone)
+    } catch (error) {
+        const message = error instanceof GarminAccessError ? error.message : `No se pudo leer el histórico de Garmin: ${(error as Error).message}`
+        return json(502, { detail: message }, { 'Set-Cookie': cookie })
+    }
+    return json(200, { history: await historyProgress(deps) }, { 'Set-Cookie': cookie })
 }
 
 /** Every 15 minutes (scheduled function): nothing to do without a way into Garmin (password or tokens). */

@@ -38,6 +38,12 @@ export interface Summary {
     sedentary_seconds?: number
 }
 
+export interface HistoryProgress {
+    filled: number
+    total: number
+    pending: boolean
+}
+
 /** A day without its 15-minute intervals; total null: no data that day. */
 export interface DayBrief {
     date: string
@@ -79,6 +85,8 @@ export interface StepsResponse {
     last_sync_at: string | null
     /** Why the web could not read Garmin the last time; null when it could (or it does not read it) */
     garmin_error?: string | null
+    /** How much of the history the web has read from Garmin; null when it does not read Garmin itself */
+    history?: HistoryProgress | null
 }
 
 export class ApiError extends Error {
