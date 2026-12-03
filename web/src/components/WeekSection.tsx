@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { DayBrief, WeekSummary } from '../api'
 import { int, km, longDate, mediumDate, tick } from '../lib/format'
-import { intensityMinutes, walkingCalories } from '../metrics'
+import { intensityMinutes, kcalDetail, walkingCalories } from '../metrics'
 import Icon from './Icon'
 import Meter from './Meter'
 import TimeChart from './TimeChart'
@@ -234,6 +234,7 @@ export default function WeekSection({ week: current, history }: { week: WeekSumm
                             axis: DAY_LETTERS[index],
                             title: index > todayIndex ? `${longDate(day.date)} (por llegar)` : longDate(day.date),
                             value: index > todayIndex ? null : day.total,
+                            detail: kcalDetail(walkingCalories(day.summary)),
                         }))}
                         format={(value) => `${int(value)} pasos`}
                         axisFormat={tick}

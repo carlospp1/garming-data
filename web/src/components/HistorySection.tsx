@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { DayBrief } from '../api'
 import { int, longDate, mediumDate, shortDate } from '../lib/format'
-import { axisValue, METRICS, valueLabel } from '../metrics'
+import { axisValue, kcalDetail, METRICS, valueLabel, walkingCalories } from '../metrics'
 import Icon from './Icon'
 import TimeChart from './TimeChart'
 
@@ -29,7 +29,14 @@ export default function HistorySection({ days }: { days: DayBrief[] }) {
     }, [metricKey, range])
 
     const shown = useMemo(() => days.slice(-range), [days, range])
-    const points = shown.map((day) => ({ key: day.date, axis: shortDate(day.date), title: longDate(day.date), value: metric.value(day) }))
+    const points = shown.map((day) => ({
+        key: day.date,
+        axis: shortDate(day.date),
+        title: longDate(day.date),
+        value: metric.value(day),
+        // The steps of a day: also what they burned
+        detail: metric.key === 'steps' ? kcalDetail(walkingCalories(day.summary)) : null,
+    }))
     const values = points.filter((point) => point.value !== null) as { value: number; title: string }[]
 
     const mean = values.length ? values.reduce((total, point) => total + point.value, 0) / values.length : null

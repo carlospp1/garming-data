@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import type { DayFull } from '../api'
+import type { DayFull, Profile } from '../api'
 import { duration, int, km, longDate } from '../lib/format'
-import { intensityMinutes, stressBand, walkingCalories } from '../metrics'
+import { intensityMinutes, kcalDetail, kcalPer1000Steps, stressBand, walkingCalories } from '../metrics'
 import Icon from './Icon'
 import Meter from './Meter'
 import StatTile from './StatTile'
@@ -10,7 +10,7 @@ import TimeChart from './TimeChart'
 const hour = (value: number) => String(value).padStart(2, '0')
 
 /** The figures of one day (today or the day before) and its steps per hour. */
-export default function DaySection({ today, previous }: { today: DayFull; previous: DayFull | null }) {
+export default function DaySection({ today, previous, profile }: { today: DayFull; previous: DayFull | null; profile?: Profile | null }) {
     const [showing, setShowing] = useState<'today' | 'previous'>('today')
     const day = showing === 'previous' && previous ? previous : today
     const s = day.summary
@@ -137,6 +137,8 @@ export default function DaySection({ today, previous }: { today: DayFull; previo
                         axis: hour(index),
                         title: `${hour(index)}:00 – ${hour(index + 1 === 24 ? 0 : index + 1)}:00`,
                         value: steps || null,
+                        // The estimate of the sync for these steps (the workouts of the hour are not told apart)
+                        detail: profile && steps ? kcalDetail((kcalPer1000Steps(profile) * steps) / 1000) : null,
                     }))}
                     format={(value) => `${int(value)} pasos`}
                     axisFormat={int}

@@ -136,7 +136,7 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
             {data?.today && (
                 <div className={`content ${busy ? 'is-refreshing' : ''}`} aria-busy={busy}>
                     {data.week && <WeekSection week={data.week} history={data.days} />}
-                    <DaySection today={data.today} previous={data.previous} />
+                    <DaySection today={data.today} previous={data.previous} profile={data.profile} />
                     {data.week && <WeeksSection history={data.days} week={data.week} />}
                     <HistorySection days={data.days} />
                     {data.profile && <ProfileSection profile={data.profile} today={data.today} history={data.days} />}

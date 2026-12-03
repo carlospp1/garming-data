@@ -9,6 +9,8 @@ export interface Point {
     title: string
     /** null: no data (no mark) */
     value: number | null
+    /** a second line in the tooltip and the table (the calories of some steps) */
+    detail?: string | null
 }
 
 interface Props {
@@ -125,7 +127,7 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
     const goalLabelY = goal ? (lastLabelY !== null && Math.abs(lastLabelY - (y(goal.value) - 6)) < 14 ? y(goal.value) + 15 : y(goal.value) - 6) : 0
 
     const current = active === null ? null : points[active]
-    const describe = (point: Point) => `${point.title}: ${point.value === null ? 'sin datos' : format(point.value)}`
+    const describe = (point: Point) => `${point.title}: ${point.value === null ? 'sin datos' : format(point.value)}${point.detail ? `, ${point.detail}` : ''}`
     const tooltipLeft = active === null ? 0 : Math.min(Math.max(x(active), 70), width - 70)
     const tooltipTop = current?.value != null ? y(current.value) - 10 : TOP
 
@@ -209,6 +211,7 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
                 {current && (
                     <div className="tooltip" style={{ left: tooltipLeft, top: tooltipTop }} aria-hidden="true">
                         <strong>{current.value === null ? 'Sin datos' : format(current.value)}</strong>
+                        {current.value !== null && current.detail && <span className="tooltip-detail">{current.detail}</span>}
                         <span>{current.title}</span>
                     </div>
                 )}
@@ -233,7 +236,10 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
                             {[...points].reverse().map((point) => (
                                 <tr key={point.key}>
                                     <th scope="row">{point.title}</th>
-                                    <td>{point.value === null ? '—' : format(point.value)}</td>
+                                    <td>
+                                        {point.value === null ? '—' : format(point.value)}
+                                        {point.value !== null && point.detail && <span className="muted"> · {point.detail}</span>}
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>

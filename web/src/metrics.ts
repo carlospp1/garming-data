@@ -37,6 +37,9 @@ export function measuredStride(days: DayBrief[], last = 14): number | null {
     return steps > 1000 ? useful.reduce((total, day) => total + (day.distance_m ?? 0), 0) / steps : null
 }
 
+/** "≈ 504 kcal caminando" for the tooltips of the steps; null when unknown. */
+export const kcalDetail = (kcal: number | null | undefined) => (kcal === null || kcal === undefined ? null : `≈ ${int(kcal)} kcal caminando`)
+
 /** Whole years on `today` (Y-m-d). */
 export function ageOn(birth: string, today: string): number {
     const years = Number(today.slice(0, 4)) - Number(birth.slice(0, 4))

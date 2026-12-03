@@ -1,11 +1,14 @@
 import type { DayBrief, WeekSummary } from '../api'
 import { int, mediumDate, shortDate, tick } from '../lib/format'
+import { kcalDetail, walkingCalories } from '../metrics'
 import TimeChart from './TimeChart'
 import { shiftDate } from './WeekSection'
 
 export interface WeekTotal {
     start: string
     total: number
+    /** calories of walking of the week; null when a day does not have them */
+    kcal: number | null
 }
 
 /** The weeks (Monday to Sunday) already over that the history covers whole, oldest first. */
@@ -15,7 +18,8 @@ export function completeWeeks(history: DayBrief[], current: WeekSummary): WeekTo
     for (let start = shiftDate(current.start, -7); ; start = shiftDate(start, -7)) {
         const days = Array.from({ length: 7 }, (_, index) => byDate.get(shiftDate(start, index)))
         if (days.some((day) => !day || day.total === null)) break
-        weeks.unshift({ start, total: days.reduce((total, day) => total + (day!.total ?? 0), 0) })
+        const kcal = days.map((day) => walkingCalories(day!.summary))
+        weeks.unshift({ start, total: days.reduce((total, day) => total + (day!.total ?? 0), 0), kcal: kcal.includes(null) ? null : kcal.reduce((total, item) => total! + item!, 0) })
     }
     return weeks
 }
@@ -57,7 +61,7 @@ export default function WeeksSection({ history, week }: { history: DayBrief[]; w
                 <TimeChart
                     label="Pasos por semana"
                     kind="bar"
-                    points={weeks.map((item) => ({ key: item.start, axis: shortDate(item.start), title: `Semana del ${weekLabel(item.start)}`, value: item.total }))}
+                    points={weeks.map((item) => ({ key: item.start, axis: shortDate(item.start), title: `Semana del ${weekLabel(item.start)}`, value: item.total, detail: kcalDetail(item.kcal) }))}
                     format={(value) => `${int(value)} pasos`}
                     axisFormat={tick}
                     labelFormat={int}

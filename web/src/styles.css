@@ -475,3 +475,5 @@ form .btn-primary { margin-top: 14px; }
 .calc-result { display: flex; align-items: flex-start; gap: 8px; font-size: 16px; margin-bottom: 10px; }
 .calc-result .icon { color: var(--brand); flex-shrink: 0; margin-top: 2px; }
 .profile .muted.small + .muted.small { margin-top: 8px; }
+
+.tooltip .tooltip-detail { color: var(--text); font-weight: 600; }
