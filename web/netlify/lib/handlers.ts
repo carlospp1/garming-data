@@ -1,0 +1,328 @@
+/**
+ * The API of the web, without Netlify: each function of netlify/functions calls one of these with its dependencies.
+ *
+ * Security:
+ * - Login: mail and web_password of the environment variables (the .env of the project in local). There is no sign up.
+ *   The password of Garmin is not here: only the sync of the PC uses it, to log in to Garmin.
+ * - Login: 5 wrong passwords from an IP lock it 15 min; 30 wrong ones in an hour from anywhere lock the login 15 min.
+ * - Session: signed cookie (see session.ts); logout revokes every session, and so does changing the password.
+ * - Requests that change something: same Origin and X-Requested-With header (CSRF).
+ * - Sync of the PC: HMAC-SHA256 signature over "timestamp.body", 5 min of clock skew, each timestamp only once
+ *   (replay), validated body of 512 KB at most.
+ * - The keys of the session and of the sync are derived from web_password (crypto.ts deriveSecret).
+ */
+import { deriveSecret, hmac, normalizeMail, safeEqual, sameSecret, sha256 } from './crypto'
+import { clearSessionCookie, COOKIE_NAME, createSessionToken, readCookie, readSessionToken, SESSION_MAX_AGE, sessionCookie } from './session'
+import { datesEndingAt, DayRecord, parseIngest, ValidationError, weekDates } from './steps'
+import type { KV } from './store'
+
+export interface Env {
+    mail: string
+    /** web_password: the password of the web, not the one of Garmin */
+    webPassword: string
+    /** Steps from Monday to Sunday (weekly_goal of the .env); DEFAULT_WEEKLY_GOAL when missing */
+    weeklyGoal?: number
+}
+
+export const DEFAULT_WEEKLY_GOAL = 70_000
+
+/** weekly_goal of the environment: a positive integer, or the default one. */
+export function parseWeeklyGoal(value: string | undefined): number {
+    const goal = Number(value)
+    return Number.isInteger(goal) && goal > 0 ? goal : DEFAULT_WEEKLY_GOAL
+}
+
+interface Keys {
+    session: string
+    sync: string
+}
+
+export interface Deps {
+    kv: KV
+    env: Env
+    ip: string
+    /** milliseconds */
+    now: () => number
+    /** Runs the sync of the PC (Garmin -> this web); only in npm run dev, where the web runs on the same PC */
+    runSync?: () => Promise<{ ok: boolean; message: string }>
+}
+
+const LOGIN_MAX_FAILS = 5
+const LOGIN_GLOBAL_MAX_FAILS = 30
+const LOGIN_LOCK = 15 * 60
+const SYNC_MAX_SKEW_MS = 5 * 60 * 1000
+const MAX_BODY_BYTES = 512 * 1024
+const MAX_READ_DAYS = 90
+export const CSRF_HEADER = 'x-requested-with'
+export const CSRF_VALUE = 'garmin-tracker'
+
+interface Attempts {
+    fails: number
+    first: number
+    lockedUntil: number
+}
+
+interface SyncMeta {
+    latest_date: string
+    last_sync_at: string
+    last_timestamp: number
+}
+
+// ------------------------------------------------------------------ helpers
+
+export function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+    })
+}
+
+function seconds(deps: Deps): number {
+    return Math.floor(deps.now() / 1000)
+}
+
+function envReady(env: Env): boolean {
+    return normalizeMail(env.mail).length > 0 && env.webPassword.length > 0
+}
+
+const misconfigured = () => json(500, { detail: 'Faltan las variables de entorno mail y web_password.' })
+
+// scrypt takes ~100 ms: once per mail and web password while the function stays warm
+let keysCache: { mail: string; webPassword: string; keys: Promise<Keys> } | null = null
+
+function keysOf(env: Env): Promise<Keys> {
+    if (!keysCache || keysCache.mail !== env.mail || keysCache.webPassword !== env.webPassword) {
+        const keys = Promise.all([deriveSecret('session', env.mail, env.webPassword), deriveSecret('sync', env.mail, env.webPassword)]).then(
+            ([session, sync]) => ({ session, sync }),
+        )
+        keysCache = { mail: env.mail, webPassword: env.webPassword, keys }
+    }
+    return keysCache.keys
+}
+
+/** Same origin and the custom header: a page of another site can send neither (CSRF). */
+function sameOriginWrite(request: Request): boolean {
+    const origin = request.headers.get('origin')
+    return !!origin && origin === new URL(request.url).origin && request.headers.get(CSRF_HEADER) === CSRF_VALUE
+}
+
+async function readBody(request: Request): Promise<string | null> {
+    const length = Number(request.headers.get('content-length') || 0)
+    if (length > MAX_BODY_BYTES) return null
+    const text = await request.text()
+    return Buffer.byteLength(text) > MAX_BODY_BYTES ? null : text
+}
+
+async function sessionVersion(deps: Deps): Promise<number> {
+    return (await deps.kv.get<{ version: number }>('auth/session'))?.version ?? 0
+}
+
+/** The cookie to send back when the session is valid (sliding idle timeout); null when there is no valid session. */
+async function authenticate(request: Request, deps: Deps): Promise<string | null> {
+    const token = readCookie(request, COOKIE_NAME)
+    if (!token) return null
+
+    const now = seconds(deps)
+    const { session } = await keysOf(deps.env)
+    const payload = readSessionToken(session, token, await sessionVersion(deps), now)
+    if (!payload) return null
+
+    return sessionCookie(createSessionToken(session, { ...payload, seen: now }), SESSION_MAX_AGE - (now - payload.iat))
+}
+
+// ------------------------------------------------------------------ session
+
+export async function handleSession(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+
+    const cookie = await authenticate(request, deps)
+    if (cookie) return json(200, { authenticated: true }, { 'Set-Cookie': cookie })
+
+    const hadCookie = readCookie(request, COOKIE_NAME) !== null
+    return json(200, { authenticated: false }, hadCookie ? { 'Set-Cookie': clearSessionCookie() } : {})
+}
+
+export async function handleLogin(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+    if (!sameOriginWrite(request)) return json(403, { detail: 'Petición no permitida.' })
+
+    const raw = await readBody(request)
+    let mail: unknown
+    let password: unknown
+    try {
+        ;({ mail, password } = JSON.parse(raw ?? ''))
+    } catch {
+        mail = password = null
+    }
+    if (typeof mail !== 'string' || mail.trim().length === 0 || mail.length > 256) {
+        return json(422, { detail: 'Email no válido.' })
+    }
+    if (typeof password !== 'string' || password.length === 0 || password.length > 256) {
+        return json(422, { detail: 'Contraseña no válida.' })
+    }
+
+    const now = seconds(deps)
+    // The IP only as a hash: no raw IPs stored
+    const ipKey = `auth/attempts/${sha256(deps.ip || 'unknown')}`
+    const ipAttempts = (await deps.kv.get<Attempts>(ipKey)) ?? { fails: 0, first: now, lockedUntil: 0 }
+    const globalAttempts = (await deps.kv.get<Attempts>('auth/attempts/global')) ?? { fails: 0, first: now, lockedUntil: 0 }
+
+    const lockedUntil = Math.max(ipAttempts.lockedUntil, globalAttempts.lockedUntil)
+    if (lockedUntil > now) {
+        return json(429, { detail: `Demasiados intentos. Prueba en ${Math.ceil((lockedUntil - now) / 60)} min.` })
+    }
+
+    // Both compared always: the answer takes the same whether the mail or the password is wrong
+    const rightMail = sameSecret(normalizeMail(mail), normalizeMail(deps.env.mail))
+    const rightPassword = sameSecret(password, deps.env.webPassword)
+    if (!(rightMail && rightPassword)) {
+        await deps.kv.set(ipKey, registerFail(ipAttempts, now, LOGIN_MAX_FAILS, LOGIN_LOCK))
+        await deps.kv.set('auth/attempts/global', registerFail(globalAttempts, now, LOGIN_GLOBAL_MAX_FAILS, 60 * 60))
+        return json(401, { detail: 'Email o contraseña incorrectos.' })
+    }
+
+    await deps.kv.set(ipKey, { fails: 0, first: now, lockedUntil: 0 })
+
+    const { session } = await keysOf(deps.env)
+    const token = createSessionToken(session, { v: await sessionVersion(deps), iat: now, seen: now })
+    return json(200, { authenticated: true }, { 'Set-Cookie': sessionCookie(token, SESSION_MAX_AGE) })
+}
+
+/** One more fail inside a window of `window` seconds; at `max` fails the login locks LOGIN_LOCK seconds. */
+function registerFail(attempts: Attempts, now: number, max: number, window: number = LOGIN_LOCK): Attempts {
+    const current = now - attempts.first > window ? { fails: 0, first: now, lockedUntil: 0 } : { ...attempts }
+    current.fails += 1
+    if (current.fails >= max) return { fails: 0, first: now, lockedUntil: now + LOGIN_LOCK }
+    return current
+}
+
+export async function handleLogout(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+    if (!sameOriginWrite(request)) return json(403, { detail: 'Petición no permitida.' })
+
+    if (await authenticate(request, deps)) {
+        // Every session out, not only this one
+        await deps.kv.set('auth/session', { version: (await sessionVersion(deps)) + 1 })
+    }
+
+    return json(200, { authenticated: false }, { 'Set-Cookie': clearSessionCookie() })
+}
+
+// ------------------------------------------------------------------ steps
+
+export async function handleSteps(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+
+    const cookie = await authenticate(request, deps)
+    if (!cookie) return json(401, { detail: 'Sesión no iniciada o caducada.' }, { 'Set-Cookie': clearSessionCookie() })
+
+    const days = Number(new URL(request.url).searchParams.get('days') ?? 7)
+    if (!Number.isInteger(days) || days < 1 || days > MAX_READ_DAYS) {
+        return json(422, { detail: `days: entre 1 y ${MAX_READ_DAYS}.` }, { 'Set-Cookie': cookie })
+    }
+
+    const meta = await deps.kv.get<SyncMeta>('sync/meta')
+    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null }, { 'Set-Cookie': cookie })
+
+    // The range asked for, the week of the latest day synced (today on the Garmin timezone) and the day before it,
+    // each day read once
+    const dates = datesEndingAt(meta.latest_date, days)
+    const week = weekDates(meta.latest_date)
+    const [previousDate] = datesEndingAt(meta.latest_date, 2)
+    const wanted = [...new Set([...dates, ...week, previousDate])].filter((date) => date <= meta.latest_date)
+    const loaded = await Promise.all(wanted.map((date) => deps.kv.get<DayRecord>(`steps/day/${date}`)))
+    const byDate = new Map(wanted.map((date, index) => [date, loaded[index]]))
+
+    // Without the 15-minute intervals: those only for today and the day before
+    const brief = (date: string) => {
+        const record = byDate.get(date)
+        return record
+            ? { date, total: record.total, goal: record.goal, distance_m: record.distance_m, summary: record.summary ?? {} }
+            : { date, total: null, goal: null, distance_m: null, summary: {} }
+    }
+    const full = (date: string) => {
+        const record = byDate.get(date)
+        return record ? { ...record, summary: record.summary ?? {} } : null
+    }
+    const weekDays = week.map(brief)
+
+    return json(
+        200,
+        {
+            today: full(meta.latest_date),
+            previous: full(previousDate),
+            days: dates.map(brief),
+            week: {
+                start: week[0],
+                end: week[6],
+                today: meta.latest_date,
+                goal: deps.env.weeklyGoal ?? DEFAULT_WEEKLY_GOAL,
+                total: weekDays.reduce((sum, day) => sum + (day.total ?? 0), 0),
+                // total null: a day without data, or still to come
+                days: weekDays,
+            },
+            last_sync_at: meta.last_sync_at,
+        },
+        { 'Set-Cookie': cookie },
+    )
+}
+
+// ------------------------------------------------------------------ refresh from Garmin
+
+export async function handleRefresh(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+    if (!sameOriginWrite(request)) return json(403, { detail: 'Petición no permitida.' })
+
+    const cookie = await authenticate(request, deps)
+    if (!cookie) return json(401, { detail: 'Sesión no iniciada o caducada.' }, { 'Set-Cookie': clearSessionCookie() })
+
+    // Only the web on the PC can run the sync: Garmin does not let servers like Netlify's log in
+    if (!deps.runSync) {
+        return json(501, { detail: 'Desde la web publicada no se puede entrar en Garmin: los datos llegan desde tu PC.' }, { 'Set-Cookie': cookie })
+    }
+
+    const result = await deps.runSync()
+    return json(result.ok ? 200 : 502, { ok: result.ok, detail: result.message }, { 'Set-Cookie': cookie })
+}
+
+// ------------------------------------------------------------------ sync of the PC
+
+export function syncSignature(secret: string, timestamp: string, body: string): string {
+    return hmac(secret, `${timestamp}.${body}`)
+}
+
+export async function handleIngest(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+
+    const timestamp = request.headers.get('x-sync-timestamp') || ''
+    const signature = request.headers.get('x-sync-signature') || ''
+    const body = await readBody(request)
+    if (body === null) return json(413, { detail: 'Demasiado grande.' })
+
+    // Signature first: nothing is read from the store nor parsed for an unsigned request
+    const { sync } = await keysOf(deps.env)
+    if (!/^\d{13}$/.test(timestamp) || !safeEqual(signature, syncSignature(sync, timestamp, body))) {
+        return json(401, { detail: 'Firma no válida.' })
+    }
+
+    const sentAt = Number(timestamp)
+    if (Math.abs(deps.now() - sentAt) > SYNC_MAX_SKEW_MS) return json(401, { detail: 'Hora del PC desfasada más de 5 min.' })
+
+    const meta = await deps.kv.get<SyncMeta>('sync/meta')
+    if (meta && sentAt <= meta.last_timestamp) return json(409, { detail: 'Petición repetida.' })
+
+    let days: DayRecord[]
+    try {
+        days = parseIngest(JSON.parse(body))
+    } catch (error) {
+        return json(422, { detail: error instanceof ValidationError ? error.message : 'JSON no válido.' })
+    }
+
+    const syncedAt = new Date(deps.now()).toISOString()
+    await Promise.all(days.map((day) => deps.kv.set(`steps/day/${day.date}`, { ...day, synced_at: syncedAt })))
+
+    const latest = days.reduce((max, day) => (day.date > max ? day.date : max), meta?.latest_date ?? '')
+    await deps.kv.set('sync/meta', { latest_date: latest, last_sync_at: syncedAt, last_timestamp: sentAt })
+
+    return json(200, { saved: days.length, latest_date: latest })
+}

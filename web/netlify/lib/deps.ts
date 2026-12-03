@@ -1,0 +1,19 @@
+import type { Context } from '@netlify/functions'
+import { parseWeeklyGoal, type Deps } from './handlers'
+import { blobsKV } from './store'
+
+/** Dependencies of the handlers on Netlify: Blobs, the site's environment variables, the client IP. */
+export function netlifyDeps(context: Context): Deps {
+    return {
+        kv: blobsKV(),
+        env: {
+            // In local, from the .env of the project (netlify dev); on Netlify, from its environment variables
+            mail: process.env.mail ?? process.env.MAIL ?? '',
+            // The password of the web; the one of Garmin is not needed on Netlify
+            webPassword: process.env.web_password ?? process.env.WEB_PASSWORD ?? '',
+            weeklyGoal: parseWeeklyGoal(process.env.weekly_goal ?? process.env.WEEKLY_GOAL),
+        },
+        ip: context.ip,
+        now: () => Date.now(),
+    }
+}

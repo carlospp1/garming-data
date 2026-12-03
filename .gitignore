@@ -1,0 +1,15 @@
+# Secrets and local data: never in the repository
+.env
+.env.*
+sync/data/
+web/.local-data/
+web/.netlify/
+.netlify/
+
+# Dependencies and builds
+node_modules/
+web/dist/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

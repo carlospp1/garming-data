@@ -1,0 +1,11 @@
+{
+  "name": "garmin-tracker",
+  "private": true,
+  "description": "Atajos desde la carpeta del proyecto: la web está en web/ y el sincronizador en sync/",
+  "scripts": {
+    "dev": "npm --prefix web run dev",
+    "sync": "sync\\sync.bat run",
+    "status": "sync\\sync.bat status",
+    "test": "npm --prefix web test"
+  }
+}
