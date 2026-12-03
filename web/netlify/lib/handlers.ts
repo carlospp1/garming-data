@@ -13,6 +13,7 @@
  */
 import { deriveSecret, hmac, normalizeMail, safeEqual, sameSecret, sha256 } from './crypto'
 import { clearSessionCookie, COOKIE_NAME, createSessionToken, readCookie, readSessionToken, SESSION_MAX_AGE, sessionCookie } from './session'
+import { Fetch, fetchDays, GarminAccessError, GarminClient, parseTokens, saveTokens } from './garmin'
 import { datesEndingAt, DayRecord, parseIngest, ValidationError, weekDates } from './steps'
 import type { KV } from './store'
 
@@ -22,7 +23,13 @@ export interface Env {
     webPassword: string
     /** Steps from Monday to Sunday (weekly_goal of the .env); DEFAULT_WEEKLY_GOAL when missing */
     weeklyGoal?: number
+    /** Time zone of the user (timezone of the .env): what "today" is when the web reads Garmin */
+    timeZone?: string
 }
+
+export const DEFAULT_TIME_ZONE = 'Europe/Madrid'
+/** Days the web reads from Garmin each time (the history comes from the PC once: sync.bat netlify) */
+export const GARMIN_DAYS = 3
 
 export const DEFAULT_WEEKLY_GOAL = 70_000
 
@@ -45,6 +52,14 @@ export interface Deps {
     now: () => number
     /** Runs the sync of the PC (Garmin -> this web); only in npm run dev, where the web runs on the same PC */
     runSync?: () => Promise<{ ok: boolean; message: string }>
+    /** To read Garmin (the global fetch when missing; a fake one in the tests) */
+    fetch?: Fetch
+}
+
+interface GarminStatus {
+    ok: boolean
+    at: string
+    error?: string
 }
 
 const LOGIN_MAX_FAILS = 5
@@ -222,7 +237,9 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
     }
 
     const meta = await deps.kv.get<SyncMeta>('sync/meta')
-    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null }, { 'Set-Cookie': cookie })
+    const garmin = await deps.kv.get<GarminStatus>('garmin/status')
+    const garminError = garmin && !garmin.ok ? (garmin.error ?? null) : null
+    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null, garmin_error: garminError }, { 'Set-Cookie': cookie })
 
     // The range asked for, the week of the latest day synced (today on the Garmin timezone) and the day before it,
     // each day read once
@@ -262,6 +279,7 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
                 days: weekDays,
             },
             last_sync_at: meta.last_sync_at,
+            garmin_error: garminError,
         },
         { 'Set-Cookie': cookie },
     )
@@ -276,13 +294,57 @@ export async function handleRefresh(request: Request, deps: Deps): Promise<Respo
     const cookie = await authenticate(request, deps)
     if (!cookie) return json(401, { detail: 'Sesión no iniciada o caducada.' }, { 'Set-Cookie': clearSessionCookie() })
 
-    // Only the web on the PC can run the sync: Garmin does not let servers like Netlify's log in
-    if (!deps.runSync) {
-        return json(501, { detail: 'Desde la web publicada no se puede entrar en Garmin: los datos llegan desde tu PC.' }, { 'Set-Cookie': cookie })
-    }
-
-    const result = await deps.runSync()
+    // On the PC (npm run dev) the sync of the PC; on Netlify, the web reads Garmin itself with its tokens
+    const result = deps.runSync ? await deps.runSync() : await readGarmin(deps)
     return json(result.ok ? 200 : 502, { ok: result.ok, detail: result.message }, { 'Set-Cookie': cookie })
+}
+
+// ------------------------------------------------------------------ Garmin from the web
+
+/** Reads the last GARMIN_DAYS days from Garmin and saves them; its result is also kept for the dashboard. */
+export async function readGarmin(deps: Deps): Promise<{ ok: boolean; message: string }> {
+    const { sync } = await keysOf(deps.env)
+    const at = new Date(deps.now()).toISOString()
+    try {
+        const client = await GarminClient.open(deps.kv, sync, deps.fetch ?? fetch, deps.now)
+        const days = await fetchDays(client, GARMIN_DAYS, deps.env.timeZone || DEFAULT_TIME_ZONE, deps.now())
+        await saveDays(deps, days)
+        await deps.kv.set('garmin/status', { ok: true, at } satisfies GarminStatus)
+        const today = days[days.length - 1]
+        return { ok: true, message: `Actualizado desde Garmin. Hoy: ${new Intl.NumberFormat('es-ES', { useGrouping: 'always' }).format(today.total)} pasos.` }
+    } catch (error) {
+        const message = error instanceof GarminAccessError ? error.message : `No se pudo leer Garmin: ${(error as Error).message}`
+        await deps.kv.set('garmin/status', { ok: false, at, error: message } satisfies GarminStatus)
+        return { ok: false, message }
+    }
+}
+
+/** Every 15 minutes (scheduled function): nothing to do until the PC has given the web its access. */
+export async function handleCron(deps: Deps): Promise<{ ok: boolean; message: string } | null> {
+    if (!envReady(deps.env) || !(await deps.kv.get('garmin/tokens'))) return null
+    return readGarmin(deps)
+}
+
+/** The tokens of a Garmin login the PC did for the web (sync.bat netlify), signed like an upload. */
+export async function handleGarminTokens(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+
+    const verified = await verifySigned(request, deps, 'garmin/tokens_timestamp')
+    if (verified instanceof Response) return verified
+
+    let tokens
+    try {
+        tokens = parseTokens(JSON.parse(verified.body))
+    } catch {
+        tokens = null
+    }
+    if (!tokens) return json(422, { detail: 'Tokens no válidos.' })
+
+    const { sync } = await keysOf(deps.env)
+    await saveTokens(deps.kv, sync, tokens)
+    await deps.kv.set('garmin/tokens_timestamp', verified.sentAt)
+    await deps.kv.set('garmin/status', { ok: true, at: new Date(deps.now()).toISOString() } satisfies GarminStatus)
+    return json(200, { saved: true })
 }
 
 // ------------------------------------------------------------------ sync of the PC
@@ -291,9 +353,11 @@ export function syncSignature(secret: string, timestamp: string, body: string): 
     return hmac(secret, `${timestamp}.${body}`)
 }
 
-export async function handleIngest(request: Request, deps: Deps): Promise<Response> {
-    if (!envReady(deps.env)) return misconfigured()
-
+/**
+ * A request of the PC: its body when the signature is right, the clock is within 5 minutes and the timestamp is newer
+ * than the last one (at `lastKey`, or the one of the uploads); else the Response to answer.
+ */
+async function verifySigned(request: Request, deps: Deps, lastKey?: string): Promise<{ body: string; sentAt: number } | Response> {
     const timestamp = request.headers.get('x-sync-timestamp') || ''
     const signature = request.headers.get('x-sync-signature') || ''
     const body = await readBody(request)
@@ -308,21 +372,35 @@ export async function handleIngest(request: Request, deps: Deps): Promise<Respon
     const sentAt = Number(timestamp)
     if (Math.abs(deps.now() - sentAt) > SYNC_MAX_SKEW_MS) return json(401, { detail: 'Hora del PC desfasada más de 5 min.' })
 
+    const last = lastKey ? await deps.kv.get<number>(lastKey) : (await deps.kv.get<SyncMeta>('sync/meta'))?.last_timestamp
+    if (last && sentAt <= last) return json(409, { detail: 'Petición repetida.' })
+    return { body, sentAt }
+}
+
+/** Saves the days (validated); `sentAt`: the timestamp of an upload of the PC, kept against replays. */
+async function saveDays(deps: Deps, days: DayRecord[], sentAt?: number): Promise<string> {
     const meta = await deps.kv.get<SyncMeta>('sync/meta')
-    if (meta && sentAt <= meta.last_timestamp) return json(409, { detail: 'Petición repetida.' })
-
-    let days: DayRecord[]
-    try {
-        days = parseIngest(JSON.parse(body))
-    } catch (error) {
-        return json(422, { detail: error instanceof ValidationError ? error.message : 'JSON no válido.' })
-    }
-
     const syncedAt = new Date(deps.now()).toISOString()
     await Promise.all(days.map((day) => deps.kv.set(`steps/day/${day.date}`, { ...day, synced_at: syncedAt })))
 
     const latest = days.reduce((max, day) => (day.date > max ? day.date : max), meta?.latest_date ?? '')
-    await deps.kv.set('sync/meta', { latest_date: latest, last_sync_at: syncedAt, last_timestamp: sentAt })
+    await deps.kv.set('sync/meta', { latest_date: latest, last_sync_at: syncedAt, last_timestamp: sentAt ?? meta?.last_timestamp ?? 0 })
+    return latest
+}
 
+export async function handleIngest(request: Request, deps: Deps): Promise<Response> {
+    if (!envReady(deps.env)) return misconfigured()
+
+    const verified = await verifySigned(request, deps)
+    if (verified instanceof Response) return verified
+
+    let days: DayRecord[]
+    try {
+        days = parseIngest(JSON.parse(verified.body))
+    } catch (error) {
+        return json(422, { detail: error instanceof ValidationError ? error.message : 'JSON no válido.' })
+    }
+
+    const latest = await saveDays(deps, days, verified.sentAt)
     return json(200, { saved: days.length, latest_date: latest })
 }

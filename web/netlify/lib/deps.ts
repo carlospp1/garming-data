@@ -3,7 +3,7 @@ import { parseWeeklyGoal, type Deps } from './handlers'
 import { blobsKV } from './store'
 
 /** Dependencies of the handlers on Netlify: Blobs, the site's environment variables, the client IP. */
-export function netlifyDeps(context: Context): Deps {
+export function netlifyDeps(context?: Context): Deps {
     return {
         kv: blobsKV(),
         env: {
@@ -12,8 +12,10 @@ export function netlifyDeps(context: Context): Deps {
             // The password of the web; the one of Garmin is not needed on Netlify
             webPassword: process.env.web_password ?? process.env.WEB_PASSWORD ?? '',
             weeklyGoal: parseWeeklyGoal(process.env.weekly_goal ?? process.env.WEEKLY_GOAL),
+            timeZone: process.env.timezone ?? process.env.TIMEZONE ?? undefined,
         },
-        ip: context.ip,
+        // The scheduled function has no request: no IP
+        ip: context?.ip ?? '',
         now: () => Date.now(),
     }
 }

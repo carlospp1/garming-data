@@ -77,6 +77,8 @@ export interface StepsResponse {
     days: DayBrief[]
     week: WeekSummary | null
     last_sync_at: string | null
+    /** Why the web could not read Garmin the last time; null when it could (or it does not read it) */
+    garmin_error?: string | null
 }
 
 export class ApiError extends Error {

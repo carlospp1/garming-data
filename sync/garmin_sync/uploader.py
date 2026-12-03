@@ -1,4 +1,5 @@
-"""Upload to the web: POST /api/ingest signed with SYNC_SECRET.
+"""Upload to the web: POST /api/ingest (the days) and /api/garmin-tokens (the access of Netlify to Garmin), signed
+with the sync key.
 
 Signature: HMAC-SHA256(SYNC_SECRET, "<timestamp ms>.<body>") in hex, same as syncSignature() of the web. The web
 rejects a signature that does not match, a clock more than 5 minutes off and a timestamp already used (replay).
@@ -48,13 +49,22 @@ def _next_timestamp() -> str:
 
 
 def upload(site_url: str, secret: str, days: list[dict], post=None) -> dict:
+    return _post_signed(site_url, "/api/ingest", secret, {"days": days}, post)
+
+
+def upload_tokens(site_url: str, secret: str, tokens: dict, post=None) -> dict:
+    """The tokens of a Garmin login of its own for Netlify: with them it reads Garmin by itself (no password)."""
+    return _post_signed(site_url, "/api/garmin-tokens", secret, tokens, post)
+
+
+def _post_signed(site_url: str, path: str, secret: str, payload: dict, post=None) -> dict:
     post = post or requests.post
-    body = json.dumps({"days": days}, separators=(",", ":"), ensure_ascii=False)
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     timestamp = _next_timestamp()
 
     try:
         response = post(
-            f"{validate_site_url(site_url)}/api/ingest",
+            f"{validate_site_url(site_url)}{path}",
             data=body.encode("utf-8"),
             headers={
                 "Content-Type": "application/json",

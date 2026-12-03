@@ -9,13 +9,16 @@ Control personal de los datos de Garmin Connect:
 **Calorías caminando**: Garmin no las da aparte (sus "activas" lo mezclan todo, también los entrenos). El sincronizador las estima con tus pasos del día menos los de entrenos que no son caminar (cinta, fuerza…), tu altura (zancada = altura × 0,415 en hombres, 0,413 en mujeres) y tu peso, sacados del perfil de Garmin, con la fórmula del ACSM para caminar en llano: 0,0005 kcal por kg y metro, solo lo que se gasta por encima del reposo. La edad no cambia este gasto (solo el de reposo).
 
 ```
-PC (sync/)  ──  lee Garmin con tu IP de casa  ──  sube los pasos firmados  ──▶  web (web/)  ◀──  tú, con tu mail y contraseña
+PC (sync/)  ── login en Garmin (una vez) ──  da a la web su acceso (tokens, sin contraseña) + 90 días  ──▶  web (Netlify)
+web (Netlify) ── cada 15 min y con el botón Actualizar ── lee Garmin sola ──▶  tú, desde el móvil, con mail y web_password
 ```
 
 - `web/`: la web. React + Vite, Functions de `/api` en TypeScript y datos en Netlify Blobs.
-- `sync/`: el sincronizador del PC (Python). Entra en Garmin y sube los pasos cada 15 minutos.
+- `sync/`: el sincronizador del PC (Python).
 
-Garmin no tiene API pública para particulares y su login está detrás de la protección antibots de Cloudflare, que suele bloquear servidores como los de Netlify. Por eso Garmin solo se consulta desde el PC. Pega: los datos se actualizan mientras el PC esté encendido.
+Garmin no tiene API pública para particulares. Su **login** está detrás de una protección antibots que solo se pasa desde el PC (con la librería `garminconnect`). Pero después del login, leer los datos y renovar el acceso son peticiones normales. Por eso el PC hace el login una vez (`sync\sync.bat netlify`) y le pasa a la web los tokens de ese login: con ellos la web lee Garmin sola cada 15 minutos, aunque el PC esté apagado. La contraseña de Garmin nunca sale del PC.
+
+El acceso de la web se renueva solo cada día (dura 30 días sin usarse). Si Garmin lo cortara alguna vez, la web lo dice y basta con volver a ejecutar `sync\sync.bat netlify`.
 
 ## Configuración: el `.env`
 
@@ -51,26 +54,30 @@ Abre http://localhost:8888 y entra con el `mail` y la `web_password` del `.env`.
 
 Si tienes la verificación en dos pasos de Garmin, la primera sincronización te pedirá el código. Después la sesión de Garmin queda guardada (cifrada) y no lo vuelve a pedir.
 
-**Actualizar desde Garmin**: en la web local, el botón ejecuta el sincronizador del PC y recarga (unos segundos). Trae lo que tu reloj ya haya subido a Garmin Connect: si faltan los pasos de hoy, abre antes la app Garmin Connect en el móvil para que el reloj sincronice. En la web publicada en Netlify el botón solo recarga, porque Garmin no deja entrar desde sus servidores: los datos llegan desde el PC.
+**Actualizar desde Garmin**: en la web local, el botón ejecuta el sincronizador del PC y recarga (unos segundos). Trae lo que tu reloj ya haya subido a Garmin Connect: si faltan los pasos de hoy, abre antes la app Garmin Connect en el móvil para que el reloj sincronice. En la web publicada en Netlify, el botón hace que la web lea Garmin en ese momento.
 
 ## Ponerlo en Netlify
 
 1. Sube el proyecto a un repositorio y crea el sitio en Netlify desde él. `netlify.toml` ya indica la carpeta `web/`, el build y las Functions.
 2. En *Site configuration > Environment variables*, añade `mail` y `web_password` (los mismos del `.env`), marcados como secretos. La contraseña de Garmin **no** se pone en Netlify.
 3. Despliega.
-4. En el `.env` del PC, añade la dirección del sitio para que el sincronizador suba allí:
+4. En el `.env` del PC, añade la dirección del sitio:
    ```
    web=https://tu-sitio.netlify.app
    ```
-5. Que se sincronice solo cada 15 minutos (Programador de tareas de Windows):
+5. Dale a la web su acceso a Garmin y el histórico de 90 días (una vez):
    ```
-   sync\sync.bat install-task
+   sync\sync.bat netlify
    ```
+   Desde ese momento la web lee Garmin sola cada 15 minutos (función programada de Netlify). El PC ya no hace falta.
+
+Opcional: `timezone=Europe/Madrid` en las variables de Netlify si vives en otra zona horaria (es la de por defecto).
 
 ## Comandos del sincronizador
 
 ```
-sync\sync.bat run              lee Garmin y sube los datos (entra en Garmin solo cuando hace falta)
+sync\sync.bat netlify          da a la web de Netlify su propio acceso a Garmin y le sube 90 días (una vez)
+sync\sync.bat run              lee Garmin desde el PC y sube los datos (entra en Garmin solo cuando hace falta)
 sync\sync.bat connect          entra en Garmin ahora: úsalo si Garmin pide el código de verificación
 sync\sync.bat status           qué .env usa, a qué web sube y la última ejecución
 sync\sync.bat disconnect       borra la sesión de Garmin guardada
@@ -85,6 +92,7 @@ El detalle de cada ejecución queda en `sync/data/sync.log`.
 | Dónde | Qué |
 |---|---|
 | Contraseña de Garmin | Solo en el `.env` del PC; solo la usa el sincronizador para entrar en Garmin. No llega a la web ni a Netlify |
+| Acceso de la web a Garmin | Tokens de un login propio de la web (no la contraseña), enviados firmados desde el PC y guardados cifrados (AES-256-GCM) en Netlify Blobs con una clave derivada de `web_password`. Nunca llegan al navegador |
 | Login de la web | `mail` y `web_password`, en el `.env` y en variables secretas de Netlify. No hay registro: nadie puede crearse una cuenta |
 | Login | 5 fallos desde una IP la bloquean 15 min; 30 fallos en una hora bloquean el login 15 min. Las IP se guardan como hash |
 | Sesión | Cookie firmada `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`; caduca a los 30 min sin uso y a las 8 h; "Salir" o cambiar la contraseña cierra todas las sesiones |

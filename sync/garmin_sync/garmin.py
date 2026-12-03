@@ -116,6 +116,19 @@ class GarminAccount:
         garmin = self._login(None, email, password, prompt_mfa)
         return self._save_login(garmin, None)
 
+    def new_tokens(self, email: str, password: str, prompt_mfa) -> dict:
+        """The tokens of a new login, not saved here: for Netlify. A login of its own, so that the token refreshes of
+        Netlify and of this PC do not invalidate each other."""
+        garmin = self._login(None, email, password, prompt_mfa)
+        try:
+            data = json.loads(garmin.client.dumps() or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        tokens = {key: data.get(key) for key in ("di_token", "di_refresh_token", "di_client_id")}
+        if not all(isinstance(value, str) and value for value in tokens.values()):
+            raise GarminError("Garmin no ha dado tokens de la app móvil: no se pueden pasar a Netlify.")
+        return tokens
+
     def disconnect(self) -> None:
         self._store.update(lambda state: state.pop("garmin", None))
 

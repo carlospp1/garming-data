@@ -2,6 +2,7 @@
 
   connect         Garmin login with the mail and password of the .env, asking for the MFA code if Garmin wants it
   run             reads the last days from Garmin and uploads them to the web (logs in by itself when needed)
+  netlify         gives Netlify its own access to Garmin (it reads it every 15 min, without this PC) and the history
   status          what is configured and the last run
   disconnect      deletes the Garmin tokens
   install-task    runs `run` every 15 minutes (Windows Task Scheduler)
@@ -21,7 +22,7 @@ from . import config, settings
 from .garmin import GarminAccount, GarminError, no_mfa_prompt
 from .keystore import SecretStore
 from .store import StateStore
-from .uploader import UploadError, upload
+from .uploader import UploadError, upload, upload_tokens
 
 log = logging.getLogger("garmin_sync")
 
@@ -119,6 +120,28 @@ def cmd_run(ctx: Context, days: int | None = None, prompt_mfa=None) -> int:
     return 0
 
 
+def cmd_netlify(ctx: Context, prompt_mfa=None) -> int:
+    """A Garmin login of its own for the web (its tokens, never the password) and the history of 90 days: from then on
+    the web reads Garmin by itself, without this PC. Again only when the web says that Garmin cut its access."""
+    env = ctx.settings
+    if not env.has_account or not env.web_password:
+        print(f"Faltan mail, password o web_password en {env.path}.")
+        return 1
+    if not env.web.startswith("https://"):
+        print(f"Pon en {env.path} la dirección de tu web de Netlify:\n  web=https://tu-sitio.netlify.app")
+        return 1
+
+    try:
+        tokens = ctx.garmin.new_tokens(env.mail, env.password, prompt_mfa or (ask_mfa if interactive() else no_mfa_prompt))
+        upload_tokens(env.web, settings.derived_secret("sync", env.mail, env.web_password), tokens, post=ctx.post)
+    except (GarminError, UploadError) as error:
+        print(error)
+        return 1
+
+    print(f"{env.web} ya lee Garmin por su cuenta. Subiendo el histórico…")
+    return cmd_run(ctx, days=config.HISTORY_DAYS, prompt_mfa=prompt_mfa)
+
+
 def cmd_status(ctx: Context) -> int:
     env = ctx.settings
     garmin = ctx.garmin.status()
@@ -182,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         "--days", type=int, default=None,
         help=f"días hacia atrás (1-{config.MAX_DAYS}); por defecto {config.HISTORY_DAYS} la primera vez y {config.DEFAULT_DAYS} después",
     )
+    commands.add_parser("netlify", help="da a la web de Netlify su propio acceso a Garmin y le sube el histórico")
     commands.add_parser("status", help="estado")
     commands.add_parser("disconnect", help="borra los tokens de Garmin")
     commands.add_parser("install-task", help=f"ejecuta run cada {config.TASK_MINUTES} min")
@@ -200,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_connect(ctx)
     if args.command == "run":
         return cmd_run(ctx, args.days)
+    if args.command == "netlify":
+        return cmd_netlify(ctx)
     if args.command == "status":
         return cmd_status(ctx)
     return cmd_disconnect(ctx)

@@ -390,3 +390,28 @@ def test_disconnect_deletes_the_tokens(ctx):
     cli.cmd_run(ctx, prompt_mfa=no_mfa)
     cli.cmd_disconnect(ctx)
     assert "garmin" not in ctx.store.read()
+
+
+# ------------------------------------------------------------------ netlify
+
+
+def test_netlify_gets_tokens_of_its_own_and_the_history(ctx):
+    cli.cmd_run(ctx, days=3, prompt_mfa=no_mfa)  # this PC already logged in
+    ctx.sent.clear()
+
+    assert cli.cmd_netlify(ctx, prompt_mfa=no_mfa) == 0
+
+    tokens, *days = ctx.sent
+    assert tokens["url"] == "https://mi-garmin.netlify.app/api/garmin-tokens"
+    assert json.loads(tokens["body"]) == {"di_token": "access-1", "di_refresh_token": "refresh-secret-1", "di_client_id": "client"}
+    secret = derived_secret("sync", MAIL, WEB_PASSWORD)
+    assert tokens["headers"]["X-Sync-Signature"] == signature(secret, tokens["headers"]["X-Sync-Timestamp"], tokens["body"])
+    assert GARMIN_PASSWORD not in tokens["body"], "never the password"
+    assert FakeGarmin.logins == 2, "a login of its own: the refreshes of Netlify and of this PC do not clash"
+    assert len(days) == 3 and all(call["url"].endswith("/api/ingest") for call in days), "the 90 days, in 3 uploads"
+
+
+def test_netlify_needs_the_address_of_the_site(make_ctx):
+    ctx = make_ctx(f"mail={MAIL}\npassword={GARMIN_PASSWORD}\nweb_password={WEB_PASSWORD}\n")
+    assert cli.cmd_netlify(ctx, prompt_mfa=no_mfa) == 1
+    assert ctx.sent == []

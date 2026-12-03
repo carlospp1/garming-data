@@ -77,6 +77,13 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
                         <span>{notice.text}</span>
                     </p>
                 )}
+                {/* The automatic reading of Garmin (every 15 min) failed: it says what to do */}
+                {!notice && data?.garmin_error && (
+                    <p className="notice notice-error">
+                        <Icon name={NOTICE_ICON.error} size={18} />
+                        <span>{data.garmin_error}</span>
+                    </p>
+                )}
             </div>
 
             {!data && loading && <div className="spinner" aria-label="Cargando" />}
