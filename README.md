@@ -4,6 +4,10 @@ Control personal de los datos de Garmin Connect:
 
 - **Esta semana**: pasos de lunes a domingo frente al objetivo (70.000 por defecto), lo que falta al día, el ritmo y la racha de días cumpliendo el objetivo diario; calorías caminando, distancia, minutos de intensidad y pisos de la semana.
 - **Hoy / ayer**: pasos, calorías caminando (y las de los entrenos y las del día), distancia, pisos, minutos de intensidad, FC en reposo, sueño, estrés, Body Battery y SpO₂, y los pasos por hora.
+- **Semanas anteriores** con las flechas ‹ ›, la comparación con la semana pasada a estas alturas y a cuánto llegarás a tu ritmo.
+- **Tus semanas**: pasos de cada semana frente al objetivo, semanas cumplidas, media y mejor semana.
+- **Tu perfil y las calorías**: edad, sexo, altura, peso, VO2 máx. y FC umbral de Garmin, y el cálculo de las calorías caminando paso a paso con tus datos.
+- **Como app en el móvil**: en el navegador, "Añadir a pantalla de inicio".
 - **Histórico** de 7 a 90 días de cualquiera de esas métricas, con media, total, mejor día y vista en tabla. La vista queda en la dirección (`#metrica=hr&dias=90`).
 
 **Calorías caminando**: Garmin no las da aparte (sus "activas" lo mezclan todo, también los entrenos). El sincronizador las estima con tus pasos del día menos los de entrenos que no son caminar (cinta, fuerza…), tu altura (zancada = altura × 0,415 en hombres, 0,413 en mujeres) y tu peso, sacados del perfil de Garmin, con la fórmula del ACSM para caminar en llano: 0,0005 kcal por kg y metro, solo lo que se gasta por encima del reposo. La edad no cambia este gasto (solo el de reposo).

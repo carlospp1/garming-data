@@ -73,6 +73,15 @@ export default function WeekSection({ week: current, history }: { week: WeekSumm
     const floorsGoal = ([...elapsed].reverse().find((day) => day.summary.floors_goal)?.summary.floors_goal ?? 0) * 7
     const days = streak(history)
 
+    // The week before up to the same weekday, and where this one ends at the pace of the days already over
+    const byDate = new Map(history.map((day) => [day.date, day]))
+    const lastWeekDays = Array.from({ length: todayIndex + 1 }, (_, index) => byDate.get(shiftDate(week.start, index - 7)))
+    const lastWeekSoFar = lastWeekDays.every((day) => day && day.total !== null) ? sum(lastWeekDays as DayBrief[], (day) => day.total) : null
+    // The days already over, today at least at their mean, and the days left at their mean
+    const overSteps = sum(week.days.slice(0, todayIndex), (day) => day.total)
+    const dayMean = todayIndex > 0 ? overSteps / todayIndex : 0
+    const projection = todayIndex > 0 ? overSteps + Math.max(week.days[todayIndex].total ?? 0, dayMean) + dayMean * (6 - todayIndex) : null
+
     return (
         <section className="section" aria-labelledby="week-title">
             <div className="week">
@@ -134,6 +143,32 @@ export default function WeekSection({ week: current, history }: { week: WeekSumm
                                 </p>
                             )}
                         </>
+                    )}
+
+                    {!past && (lastWeekSoFar !== null || projection !== null) && (
+                        <ul className="week-compare">
+                            {lastWeekSoFar !== null && (
+                                <li>
+                                    <Icon name={week.total >= lastWeekSoFar ? 'trendUp' : 'trendDown'} size={16} />
+                                    <span>
+                                        La semana pasada a estas alturas llevabas {int(lastWeekSoFar)}:{' '}
+                                        <strong>
+                                            {week.total >= lastWeekSoFar ? `${int(week.total - lastWeekSoFar)} más` : `${int(lastWeekSoFar - week.total)} menos`}
+                                        </strong>
+                                        .
+                                    </span>
+                                </li>
+                            )}
+                            {projection !== null && (
+                                <li>
+                                    <Icon name="target" size={16} />
+                                    <span>
+                                        A tu ritmo de estos días acabarías la semana con unos <strong>{int(Math.round(projection / 100) * 100)}</strong> pasos
+                                        {projection >= week.goal ? ' (objetivo cumplido).' : '.'}
+                                    </span>
+                                </li>
+                            )}
+                        </ul>
                     )}
 
                     {past && (

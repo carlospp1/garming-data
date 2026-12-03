@@ -415,3 +415,10 @@ def test_netlify_needs_the_address_of_the_site(make_ctx):
     ctx = make_ctx(f"mail={MAIL}\npassword={GARMIN_PASSWORD}\nweb_password={WEB_PASSWORD}\n")
     assert cli.cmd_netlify(ctx, prompt_mfa=no_mfa) == 1
     assert ctx.sent == []
+
+
+def test_the_profile_goes_with_the_first_upload(ctx):
+    assert cli.cmd_run(ctx, prompt_mfa=no_mfa) == 0
+    first, *rest = [json.loads(call["body"]) for call in ctx.sent]
+    assert first["profile"] == {"sex": "male", "height_cm": 172.0, "weight_kg": 92.4, "birth_date": "1996-01-01"}
+    assert all("profile" not in body for body in rest)

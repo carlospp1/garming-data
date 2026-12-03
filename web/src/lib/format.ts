@@ -9,6 +9,9 @@ const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', '
 export const int = (value: number) => integer.format(Math.round(value))
 export const dec = (value: number) => decimal.format(value)
 export const km = (meters: number) => decimal.format(meters / 1000)
+/** Exactly `digits` decimals: 0,415 · 1,72 · 71,4 (where one decimal loses what matters) */
+export const fixed = (value: number, digits: number) =>
+    new Intl.NumberFormat('es-ES', { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: 'always' }).format(value)
 
 /** Axis ticks: in full under 10.000, compact from there (10K, 12,5K). */
 export const tick = (value: number) => (Math.abs(value) >= 10_000 ? `${decimal.format(value / 1000)}K` : int(value))

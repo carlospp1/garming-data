@@ -48,8 +48,8 @@ def _next_timestamp() -> str:
     return str(_last_timestamp)
 
 
-def upload(site_url: str, secret: str, days: list[dict], post=None) -> dict:
-    return _post_signed(site_url, "/api/ingest", secret, {"days": days}, post)
+def upload(site_url: str, secret: str, days: list[dict], post=None, profile: dict | None = None) -> dict:
+    return _post_signed(site_url, "/api/ingest", secret, {"days": days, **({"profile": profile} if profile else {})}, post)
 
 
 def upload_tokens(site_url: str, secret: str, tokens: dict, post=None) -> dict:

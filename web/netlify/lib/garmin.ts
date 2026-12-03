@@ -8,7 +8,7 @@
  * (valid 30 days), so reading Garmin at least once a month keeps the access alive.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { datesEndingAt, DayRecord, parseIngest } from './steps'
+import { datesEndingAt, DayRecord, parseIngest, parseProfile, Profile } from './steps'
 import type { KV } from './store'
 
 export interface GarminTokens {
@@ -365,11 +365,24 @@ function summaryOf(raw: Record<string, unknown> | null): Record<string, number> 
     return result
 }
 
+/** The profile in Garmin's user settings (weight in grams), validated; null when something is missing. */
+export function profileOf(user: Record<string, unknown> | null | undefined): Profile | null {
+    if (!user) return null
+    return parseProfile({
+        sex: String(user.gender ?? '').toUpperCase() === 'FEMALE' ? 'female' : 'male',
+        height_cm: user.height,
+        weight_kg: typeof user.weight === 'number' ? user.weight / 1000 : null,
+        birth_date: user.birthDate,
+        vo2max: user.vo2MaxRunning,
+        lt_hr: user.lactateThresholdHeartRate,
+    })
+}
+
 /**
  * The days of `dates` (consecutive, oldest first, at most 28), as the sync of the PC builds them, validated like an
- * upload. Each day is 2 calls (summary and 15-minute steps), all in parallel.
+ * upload, and the profile of the user. Each day is 2 calls (summary and 15-minute steps), all in parallel.
  */
-export async function fetchDates(client: GarminClient, dates: string[], timeZone: string): Promise<DayRecord[]> {
+export async function fetchDates(client: GarminClient, dates: string[], timeZone: string): Promise<{ days: DayRecord[]; profile: Profile | null }> {
     const [start, end] = [dates[0], dates[dates.length - 1]]
     const name = await client.name()
 
@@ -393,10 +406,8 @@ export async function fetchDates(client: GarminClient, dates: string[], timeZone
         workouts.set(date, done)
     }
 
-    const user = settings?.userData ?? {}
-    const weight = number(user.weight) / 1000
-    const height = number(user.height)
-    const body = weight >= 20 && weight <= 400 && height >= 100 && height <= 250 ? { weight, height, male: String(user.gender ?? '').toUpperCase() !== 'FEMALE' } : null
+    const profile = profileOf(settings?.userData)
+    const body = profile ? { weight: profile.weight_kg, height: profile.height_cm, male: profile.sex === 'male' } : null
 
     const records = await Promise.all(
         dates.map(async (date) => {
@@ -421,10 +432,5 @@ export async function fetchDates(client: GarminClient, dates: string[], timeZone
         }),
     )
 
-    return parseIngest({ days: records })
-}
-
-/** The last `days` days ending today (time zone of the user). */
-export function fetchDays(client: GarminClient, days: number, timeZone: string, now: number): Promise<DayRecord[]> {
-    return fetchDates(client, datesEndingAt(todayIn(timeZone, now), days), timeZone)
+    return { days: parseIngest({ days: records }), profile }
 }

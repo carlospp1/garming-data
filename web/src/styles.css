@@ -453,3 +453,25 @@ form .btn-primary { margin-top: 14px; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------------------------------------------------------------- week: against the week before */
+.week-compare { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; font-size: 15px; color: var(--text-2); }
+.week-compare li { display: flex; gap: 8px; align-items: flex-start; }
+.week-compare .icon { flex-shrink: 0; margin-top: 3px; }
+.week-compare strong { color: var(--text); }
+
+/* ---------------------------------------------------------------- profile and calories */
+.profile { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+@media (max-width: 860px) { .profile { grid-template-columns: minmax(0, 1fr); } }
+.profile-data { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px 16px; margin: 4px 0 14px; }
+.profile-data dt { font-size: 14px; color: var(--text-2); }
+.profile-data dd { margin: 2px 0 0; font-size: 19px; font-weight: 600; }
+.small { font-size: 14px; line-height: 1.5; }
+.steps-calc { list-style: none; counter-reset: step; margin: 4px 0 12px; padding: 0; display: grid; gap: 8px; }
+.steps-calc li { counter-increment: step; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 15px; }
+.steps-calc li span { color: var(--text-2); }
+.steps-calc li span::before { content: counter(step) ". "; }
+.steps-calc li strong { font-variant-numeric: tabular-nums; }
+.calc-result { display: flex; align-items: flex-start; gap: 8px; font-size: 16px; margin-bottom: 10px; }
+.calc-result .icon { color: var(--brand); flex-shrink: 0; margin-top: 2px; }
+.profile .muted.small + .muted.small { margin-top: 8px; }

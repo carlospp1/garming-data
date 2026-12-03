@@ -79,6 +79,18 @@ const PATHS = {
             <path d="M12 3v18" />
         </>
     ),
+    trendUp: (
+        <>
+            <path d="M22 7 13.5 15.5 8.5 10.5 2 17" />
+            <path d="M16 7h6v6" />
+        </>
+    ),
+    trendDown: (
+        <>
+            <path d="M22 17 13.5 8.5 8.5 13.5 2 7" />
+            <path d="M16 17h6v-6" />
+        </>
+    ),
     chevronLeft: <path d="m15 18-6-6 6-6" />,
     chevronRight: <path d="m9 18 6-6-6-6" />,
     target: (

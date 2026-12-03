@@ -99,7 +99,8 @@ def cmd_run(ctx: Context, days: int | None = None, prompt_mfa=None) -> int:
         secret = settings.derived_secret("sync", env.mail, env.web_password)
         # Oldest first: if an upload fails, the next run brings the history again
         for start in range(0, len(records), config.UPLOAD_DAYS):
-            upload(env.web, secret, records[start:start + config.UPLOAD_DAYS], post=ctx.post)
+            # The profile (the body the calories are estimated with) with the first upload
+            upload(env.web, secret, records[start:start + config.UPLOAD_DAYS], post=ctx.post, profile=None if start else ctx.garmin.profile)
     except (GarminError, UploadError) as error:
         log.error("Sincronización fallida: %s", error)
         ctx.store.update(lambda current: current.__setitem__("last_run", {"at": started, "ok": False, "error": str(error)}))

@@ -99,6 +99,7 @@ def _translate(error: Exception) -> GarminError:
 
 class GarminAccount:
     def __init__(self, store: StateStore, fernet: Fernet, factory=None):
+        self.profile = None  # of the last fetch_days
         self._store = store
         self._fernet = fernet
         self._factory = factory or Garmin
@@ -150,7 +151,8 @@ class GarminAccount:
             offset = garmin.now().utcoffset() or timedelta(0)
             totals = {row.get("calendarDate"): row for row in garmin.get_daily_steps(start.isoformat(), end.isoformat()) or []}
             workouts = _workouts(garmin, start.isoformat(), end.isoformat())
-            body = _body(garmin)
+            self.profile = _profile(garmin)
+            body = self.profile and {"weight_kg": self.profile["weight_kg"], "height_cm": self.profile["height_cm"], "male": self.profile["sex"] == "male"}
 
             records = []
             for index in range(days):
@@ -248,8 +250,9 @@ def walking_calories(steps: int, weight_kg: float, height_cm: float, male: bool)
     return round(0.0005 * weight_kg * meters, 1)
 
 
-def _body(garmin) -> dict | None:
-    """Weight, height and sex of the Garmin profile; None when any is missing."""
+def _profile(garmin) -> dict | None:
+    """Sex, height, weight (and birth date, VO2 max, threshold heart rate) of the Garmin profile, as the web keeps it
+    (parseProfile of web/netlify/lib/steps.ts); None when weight, height or sex is missing."""
     try:
         data = (garmin.get_user_profile() or {}).get("userData") or {}
     except (GarminConnectAuthenticationError, GarminConnectTooManyRequestsError):
@@ -259,7 +262,11 @@ def _body(garmin) -> dict | None:
     weight, height = _number(data.get("weight")) / 1000, _number(data.get("height"))  # grams, cm
     if not (20 <= weight <= 400 and 100 <= height <= 250):
         return None
-    return {"weight_kg": weight, "height_cm": height, "male": str(data.get("gender") or "").upper() != "FEMALE"}
+    profile = {"sex": "female" if str(data.get("gender") or "").upper() == "FEMALE" else "male", "height_cm": height, "weight_kg": round(weight, 1)}
+    for key, field in (("birth_date", "birthDate"), ("vo2max", "vo2MaxRunning"), ("lt_hr", "lactateThresholdHeartRate")):
+        if data.get(field) not in (None, ""):
+            profile[key] = data[field]
+    return profile
 
 
 def _workouts(garmin, start: str, end: str) -> dict[str, dict] | None:

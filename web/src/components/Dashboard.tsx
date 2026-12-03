@@ -4,7 +4,9 @@ import { syncedAgo } from '../lib/format'
 import DaySection from './DaySection'
 import HistorySection from './HistorySection'
 import Icon from './Icon'
+import ProfileSection from './ProfileSection'
 import WeekSection from './WeekSection'
+import WeeksSection from './WeeksSection'
 
 type Notice = { kind: 'ok' | 'info' | 'error'; text: string }
 
@@ -135,7 +137,9 @@ export default function Dashboard({ onSessionExpired }: { onSessionExpired: () =
                 <div className={`content ${busy ? 'is-refreshing' : ''}`} aria-busy={busy}>
                     {data.week && <WeekSection week={data.week} history={data.days} />}
                     <DaySection today={data.today} previous={data.previous} />
+                    {data.week && <WeeksSection history={data.days} week={data.week} />}
                     <HistorySection days={data.days} />
+                    {data.profile && <ProfileSection profile={data.profile} today={data.today} history={data.days} />}
                 </div>
             )}
         </>

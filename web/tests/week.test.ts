@@ -32,3 +32,13 @@ describe('weeks before', () => {
         expect(oldestWeek(current, [])).toBe(0)
     })
 })
+
+describe('weeks of the history', async () => {
+    const { completeWeeks } = await import('../src/components/WeeksSection')
+
+    it('only the weeks over and whole, oldest first', () => {
+        // history: Sunday 8/11 to Thursday 3/12; whole weeks: 9-15, 16-22 and 23-29 nov
+        expect(completeWeeks(history, current).map((week) => week.start)).toEqual(['2026-11-09', '2026-11-16', '2026-11-23'])
+        expect(completeWeeks(history, current)[2].total).toBe(133_000)
+    })
+})

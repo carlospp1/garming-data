@@ -14,7 +14,7 @@
 import { deriveSecret, hmac, normalizeMail, safeEqual, sameSecret, sha256 } from './crypto'
 import { clearSessionCookie, COOKIE_NAME, createSessionToken, readCookie, readSessionToken, SESSION_MAX_AGE, sessionCookie } from './session'
 import { Fetch, fetchDates, GarminAccessError, GarminClient, parseTokens, saveTokens, todayIn } from './garmin'
-import { datesEndingAt, DayRecord, parseIngest, ValidationError, weekDates } from './steps'
+import { datesEndingAt, DayRecord, parseIngest, parseProfile, ValidationError, weekDates } from './steps'
 import type { KV } from './store'
 
 export interface Env {
@@ -241,7 +241,8 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
     const garmin = await deps.kv.get<GarminStatus>('garmin/status')
     const garminError = garmin && !garmin.ok ? (garmin.error ?? null) : null
     const history = await historyProgress(deps)
-    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null, garmin_error: garminError, history }, { 'Set-Cookie': cookie })
+    const profile = await deps.kv.get('profile')
+    if (!meta) return json(200, { today: null, previous: null, days: [], week: null, last_sync_at: null, garmin_error: garminError, history, profile }, { 'Set-Cookie': cookie })
 
     // The range asked for, the week of the latest day synced (today on the Garmin timezone) and the day before it,
     // each day read once
@@ -283,6 +284,7 @@ export async function handleSteps(request: Request, deps: Deps): Promise<Respons
             last_sync_at: meta.last_sync_at,
             garmin_error: garminError,
             history,
+            profile,
         },
         { 'Set-Cookie': cookie },
     )
@@ -317,8 +319,9 @@ export async function readGarmin(deps: Deps, backfill = false): Promise<{ ok: bo
         const credentials = deps.env.garminPassword ? { mail: deps.env.mail, password: deps.env.garminPassword } : undefined
         const client = await GarminClient.open(deps.kv, sync, deps.fetch ?? fetch, deps.now, credentials)
         const today = todayIn(timeZone, deps.now())
-        const days = await fetchDates(client, datesEndingAt(today, GARMIN_DAYS), timeZone)
+        const { days, profile } = await fetchDates(client, datesEndingAt(today, GARMIN_DAYS), timeZone)
         await saveDays(deps, days)
+        if (profile) await deps.kv.set('profile', profile)
 
         if (!(await deps.kv.get<string>('garmin/history_from'))) await deps.kv.set('garmin/history_from', days[0].date)
         if (backfill || Date.now() - started < BACKFILL_IF_UNDER_MS) await backfillChunk(deps, client, today, timeZone)
@@ -348,7 +351,7 @@ async function backfillChunk(deps: Deps, client: GarminClient, today: string, ti
     const filledFrom = (await deps.kv.get<string>('garmin/history_from')) ?? today
     if (filledFrom <= oldest) return
     const before = datesEndingAt(filledFrom, BACKFILL_DAYS + 1).slice(0, -1).filter((date) => date >= oldest)
-    await saveDays(deps, await fetchDates(client, before, timeZone))
+    await saveDays(deps, (await fetchDates(client, before, timeZone)).days)
     await deps.kv.set('garmin/history_from', before[0])
 }
 
@@ -451,12 +454,17 @@ export async function handleIngest(request: Request, deps: Deps): Promise<Respon
     if (verified instanceof Response) return verified
 
     let days: DayRecord[]
+    let body: { profile?: unknown }
     try {
-        days = parseIngest(JSON.parse(verified.body))
+        body = JSON.parse(verified.body)
+        days = parseIngest(body)
     } catch (error) {
         return json(422, { detail: error instanceof ValidationError ? error.message : 'JSON no válido.' })
     }
 
     const latest = await saveDays(deps, days, verified.sentAt)
+    // The profile the sync of the PC sends with the days (optional)
+    const profile = parseProfile(body.profile)
+    if (profile) await deps.kv.set('profile', profile)
     return json(200, { saved: days.length, latest_date: latest })
 }

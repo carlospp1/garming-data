@@ -96,7 +96,8 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
     // Labelled values: all of them when they fit (7 or fewer), else only the highest and the latest
     const lastIndex = points.reduce((found, point, index) => (point.value !== null ? index : found), -1)
     const highest = values.length ? points.findIndex((point) => point.value === Math.max(...values)) : -1
-    const labelled = new Set(points.length <= 7 ? points.map((_, index) => index) : [highest, lastIndex])
+    // (the latest only when it does not touch the highest: two numbers side by side would overlap)
+    const labelled = new Set(points.length <= 7 ? points.map((_, index) => index) : Math.abs(highest - lastIndex) * slot < 52 ? [highest] : [highest, lastIndex])
 
     const linePath = points
         .map((point, index) => (point.value === null ? null : `${x(index)},${y(point.value)}`))
@@ -118,6 +119,10 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
         else return
         event.preventDefault()
     }
+
+    // Over its line, or under it when the value written over the last mark would cover it
+    const lastLabelY = lastIndex >= 0 && labelled.has(lastIndex) ? y(points[lastIndex].value!) - 8 : null
+    const goalLabelY = goal ? (lastLabelY !== null && Math.abs(lastLabelY - (y(goal.value) - 6)) < 14 ? y(goal.value) + 15 : y(goal.value) - 6) : 0
 
     const current = active === null ? null : points[active]
     const describe = (point: Point) => `${point.title}: ${point.value === null ? 'sin datos' : format(point.value)}`
@@ -171,7 +176,7 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
 
                     {/* Over the marks, with its halo: a bar at the right end does not hide it */}
                     {goal && goal.value <= max && (
-                        <text className="goal-label" x={width - 8} y={y(goal.value) - 6} textAnchor="end">
+                        <text className="goal-label" x={width - 8} y={goalLabelY} textAnchor="end">
                             {goal.label}
                         </text>
                     )}
@@ -184,9 +189,9 @@ export default function TimeChart({ label, points, kind, format, axisFormat, lab
                         ),
                     )}
 
-                    {/* Every `every`-th day and the last one; a regular one too close to the last is left out */}
+                    {/* Every `every`-th day and the last one; a regular one closer than 44px to the last is left out */}
                     {points.map((point, index) =>
-                        (index % every === 0 && points.length - 1 - index >= every / 2) || index === points.length - 1 ? (
+                        (index % every === 0 && (points.length - 1 - index) * slot >= 44) || index === points.length - 1 ? (
                             <text key={point.key} className={`axis ${active === index ? 'is-active' : ''}`} x={x(index)} y={base + 18} textAnchor="middle">
                                 {point.axis}
                             </text>

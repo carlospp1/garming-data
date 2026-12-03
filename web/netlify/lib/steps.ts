@@ -57,6 +57,32 @@ export interface DayRecord {
 
 export class ValidationError extends Error {}
 
+/** The body of the user in Garmin's profile: what the calories of walking are estimated with. */
+export interface Profile {
+    sex: 'male' | 'female'
+    height_cm: number
+    weight_kg: number
+    /** Y-m-d */
+    birth_date?: string
+    vo2max?: number
+    /** heart rate at the lactate threshold */
+    lt_hr?: number
+}
+
+const inRange = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+
+/** The profile when it is valid (each field in its range); null otherwise. Optional fields out of range are left out. */
+export function parseProfile(value: unknown): Profile | null {
+    const item = value as Record<string, unknown> | null
+    if (!item || typeof item !== 'object') return null
+    if ((item.sex !== 'male' && item.sex !== 'female') || !inRange(item.height_cm, 100, 250) || !inRange(item.weight_kg, 20, 400)) return null
+    const profile: Profile = { sex: item.sex, height_cm: Math.round(item.height_cm * 10) / 10, weight_kg: Math.round(item.weight_kg * 10) / 10 }
+    if (typeof item.birth_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.birth_date) && item.birth_date >= '1900-01-01') profile.birth_date = item.birth_date
+    if (inRange(item.vo2max, 10, 100)) profile.vo2max = Math.round(item.vo2max)
+    if (inRange(item.lt_hr, 60, 250)) profile.lt_hr = Math.round(item.lt_hr)
+    return profile
+}
+
 function parseSummary(value: unknown): Summary {
     if (value === undefined || value === null) return {}
     if (typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('summary no válido')

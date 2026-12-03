@@ -1,4 +1,4 @@
-import type { DayBrief, Summary } from './api'
+import type { DayBrief, Profile, Summary } from './api'
 import type { IconName } from './components/Icon'
 import { dec, duration, int, km } from './lib/format'
 
@@ -15,6 +15,37 @@ export function intensityMinutes(summary: Summary): number | null {
  */
 export function walkingCalories(summary: Summary): number | null {
     return summary.calories_walking ?? null
+}
+
+// ------------------------------------------------------------------ calories of walking (as the sync estimates them)
+
+/** Step length per cm of height (sync/garmin_sync/garmin.py walking_calories) */
+export const STRIDE_FACTOR = { male: 0.415, female: 0.413 } as const
+/** ACSM, walking on the flat: 0.1 ml of oxygen per kg and meter over resting, 5 kcal per liter */
+export const KCAL_PER_KG_M = 0.0005
+
+/** Meters per step estimated from the height. */
+export const strideFromHeight = (profile: Profile) => (profile.height_cm / 100) * STRIDE_FACTOR[profile.sex]
+
+/** Calories of walking 1.000 steps of `stride` meters. */
+export const kcalPer1000Steps = (profile: Profile, stride = strideFromHeight(profile)) => KCAL_PER_KG_M * profile.weight_kg * stride * 1000
+
+/** Meters per step Garmin measured (its distance over its steps) in the last days with both; null without data. */
+export function measuredStride(days: DayBrief[], last = 14): number | null {
+    const useful = days.filter((day) => day.total && day.distance_m).slice(-last)
+    const steps = useful.reduce((total, day) => total + (day.total ?? 0), 0)
+    return steps > 1000 ? useful.reduce((total, day) => total + (day.distance_m ?? 0), 0) / steps : null
+}
+
+/** Whole years on `today` (Y-m-d). */
+export function ageOn(birth: string, today: string): number {
+    const years = Number(today.slice(0, 4)) - Number(birth.slice(0, 4))
+    return today.slice(5) < birth.slice(5) ? years - 1 : years
+}
+
+/** Calories at rest in a day (Mifflin-St Jeor): where the age counts. */
+export function restingCalories(profile: Profile, age: number): number {
+    return 10 * profile.weight_kg + 6.25 * profile.height_cm - 5 * age + (profile.sex === 'male' ? 5 : -161)
 }
 
 /** Garmin's bands of the stress level (0-100). */

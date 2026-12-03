@@ -38,6 +38,16 @@ export interface Summary {
     sedentary_seconds?: number
 }
 
+/** The body of the user in Garmin's profile (parseProfile of netlify/lib/steps.ts) */
+export interface Profile {
+    sex: 'male' | 'female'
+    height_cm: number
+    weight_kg: number
+    birth_date?: string
+    vo2max?: number
+    lt_hr?: number
+}
+
 export interface HistoryProgress {
     filled: number
     total: number
@@ -87,6 +97,8 @@ export interface StepsResponse {
     garmin_error?: string | null
     /** How much of the history the web has read from Garmin; null when it does not read Garmin itself */
     history?: HistoryProgress | null
+    /** Garmin's profile: what the calories of walking are estimated with; null until a sync brings it */
+    profile?: Profile | null
 }
 
 export class ApiError extends Error {
