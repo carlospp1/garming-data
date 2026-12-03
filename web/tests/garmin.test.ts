@@ -10,15 +10,31 @@ const SYNC_SECRET = 'a0013cacd880f2915cf26d5186c4c7dc8c6b4e093b37ccbc038d6610600
 const NOW = Date.parse('2026-12-03T12:00:00Z') // 13:00 in Madrid
 
 const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp: Math.floor(exp / 1000) })).toString('base64url')}.y`
+const GARMIN_PASSWORD = 'garmin-ok-1234'
 const TOKENS = { di_token: jwt(NOW + 20 * 3600_000), di_refresh_token: 'refresh-1', di_client_id: 'GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2' }
 
 /** Garmin Connect as seen by the web: it answers the API with the right Bearer token and rotates on refresh. */
 function fakeGarmin() {
-    const state = { token: TOKENS.di_token, refresh: 'refresh-1', refreshes: 0, calls: [] as string[] }
+    const state = { token: TOKENS.di_token, refresh: 'refresh-1', refreshes: 0, logins: 0, calls: [] as string[] }
     const fetcher = async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(String(input))
         const headers = new Headers(init?.headers)
         state.calls.push(url.pathname)
+        if (url.hostname === 'sso.garmin.com' && url.pathname === '/mobile/sso/en_US/sign-in') {
+            return new Response('<html></html>', { headers: [['set-cookie', 'SESSION=abc; Path=/; Secure'], ['set-cookie', '__cf_bm=xyz; Path=/']] })
+        }
+        if (url.hostname === 'sso.garmin.com' && url.pathname === '/mobile/api/login') {
+            const sent = JSON.parse(String(init?.body))
+            if (!headers.get('cookie')?.includes('SESSION=abc')) return new Response('', { status: 429 })
+            if (sent.username !== MAIL || sent.password !== GARMIN_PASSWORD) return Response.json({ responseStatus: { type: 'INVALID_USERNAME_PASSWORD' } })
+            state.logins++
+            return Response.json({ responseStatus: { type: 'SUCCESSFUL' }, serviceTicketId: 'ST-1' })
+        }
+        if (url.hostname === 'diauth.garmin.com' && new URLSearchParams(String(init?.body)).get('service_ticket') === 'ST-1') {
+            state.token = jwt(NOW + 27 * 3600_000)
+            state.refresh = 'refresh-login'
+            return Response.json({ access_token: state.token, refresh_token: state.refresh })
+        }
         if (url.hostname === 'diauth.garmin.com') {
             const body = new URLSearchParams(String(init?.body))
             if (body.get('refresh_token') !== state.refresh) return Response.json({ error: 'invalid_grant' }, { status: 400 })
@@ -150,16 +166,60 @@ describe('the web reads Garmin by itself', () => {
         expect(garmin.state.refreshes).toBe(1)
     })
 
-    it('when Garmin cuts the access, the dashboard says what to do', async () => {
+    it('when Garmin cuts the access and there is no password, the dashboard says what to do', async () => {
         await handleGarminTokens(signed('/api/garmin-tokens', TOKENS), deps)
         garmin.state.token = 'otro'
         garmin.state.refresh = 'otro' // the refresh token too
 
         const result = await handleCron(deps)
-        expect(result).toEqual({ ok: false, message: 'Garmin ha cortado el acceso de la web: en tu PC ejecuta sync\\sync.bat netlify.' })
+        expect(result?.ok).toBe(false)
+        expect(result?.message).toContain('variable password')
 
         const data = await (await handleSteps(new Request(`${ORIGIN}/api/steps?days=3`, { headers: { cookie: await login() } }), deps)).json()
-        expect(data.garmin_error).toContain('sync.bat netlify')
+        expect(data.garmin_error).toContain('variable password')
+    })
+
+    it('with the password of Garmin, the web logs in by itself: no PC', async () => {
+        deps.env.garminPassword = GARMIN_PASSWORD
+        expect((await handleCron(deps))?.ok).toBe(true)
+        expect(garmin.state.logins).toBe(1)
+        expect((deps.kv.data.get('steps/day/2026-12-03') as any).total).toBe(4321)
+        expect(JSON.stringify([...deps.kv.data.values()])).not.toContain(GARMIN_PASSWORD)
+
+        expect((await handleCron(deps))?.ok).toBe(true)
+        expect(garmin.state.logins).toBe(1) // its tokens from then on
+    })
+
+    it('and logs in again when Garmin cuts the access', async () => {
+        deps.env.garminPassword = GARMIN_PASSWORD
+        await handleGarminTokens(signed('/api/garmin-tokens', TOKENS), deps)
+        garmin.state.token = 'otro'
+        garmin.state.refresh = 'otro'
+
+        expect((await handleCron(deps))?.ok).toBe(true)
+        expect(garmin.state.logins).toBe(1)
+    })
+
+    it('a wrong password: says so, and does not insist for an hour', async () => {
+        deps.env.garminPassword = 'mal'
+        expect((await handleCron(deps))?.message).toContain('no acepta el mail o la contraseña')
+        expect((await handleCron(deps))?.message).toContain('se reintenta en 60 min')
+        expect(garmin.state.calls.filter((path) => path === '/mobile/api/login')).toHaveLength(1)
+
+        clock += 61 * 60_000
+        deps.env.garminPassword = GARMIN_PASSWORD
+        expect((await handleCron(deps))?.ok).toBe(true)
+    })
+
+    it('fills the 90 days of history, 14 older days on each run', async () => {
+        deps.env.garminPassword = GARMIN_PASSWORD
+        await handleCron(deps)
+        expect(deps.kv.data.get('garmin/history_from')).toBe('2026-11-17') // 3 days + 14 before them
+        expect(deps.kv.data.has('steps/day/2026-11-17')).toBe(true)
+
+        for (let run = 0; run < 10; run++) await handleCron(deps)
+        expect(deps.kv.data.get('garmin/history_from')).toBe('2026-09-05') // 90 days ending on 3/12
+        expect([...deps.kv.data.keys()].filter((key) => key.startsWith('steps/day/'))).toHaveLength(90)
     })
 
     it('the scheduled run waits for the access, without errors', async () => {

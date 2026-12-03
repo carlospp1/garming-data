@@ -9,10 +9,12 @@ export function netlifyDeps(context?: Context): Deps {
         env: {
             // In local, from the .env of the project (netlify dev); on Netlify, from its environment variables
             mail: process.env.mail ?? process.env.MAIL ?? '',
-            // The password of the web; the one of Garmin is not needed on Netlify
+            // The password of the web (its login)
             webPassword: process.env.web_password ?? process.env.WEB_PASSWORD ?? '',
             weeklyGoal: parseWeeklyGoal(process.env.weekly_goal ?? process.env.WEEKLY_GOAL),
             timeZone: process.env.timezone ?? process.env.TIMEZONE ?? undefined,
+            // The password of Garmin: the functions log in to Garmin with it (it never reaches the browser)
+            garminPassword: process.env.password ?? process.env.PASSWORD ?? '',
         },
         // The scheduled function has no request: no IP
         ip: context?.ip ?? '',

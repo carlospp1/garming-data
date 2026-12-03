@@ -297,10 +297,10 @@ describe('refresh from Garmin', () => {
         expect((await handleRefresh(otherSite, deps)).status).toBe(403)
     })
 
-    it('on Netlify, without the access the PC gives, it says what to do', async () => {
+    it('on Netlify, without a way into Garmin, it says what to do', async () => {
         const response = await handleRefresh(browserPost('/api/refresh', {}, await login()), deps)
         expect(response.status).toBe(502)
-        expect((await response.json()).detail).toContain('sync.bat netlify')
+        expect((await response.json()).detail).toContain('variables mail y password')
     })
 
     it('on the PC it runs the sync and tells how it went', async () => {

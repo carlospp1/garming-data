@@ -9,16 +9,16 @@ Control personal de los datos de Garmin Connect:
 **Calorías caminando**: Garmin no las da aparte (sus "activas" lo mezclan todo, también los entrenos). El sincronizador las estima con tus pasos del día menos los de entrenos que no son caminar (cinta, fuerza…), tu altura (zancada = altura × 0,415 en hombres, 0,413 en mujeres) y tu peso, sacados del perfil de Garmin, con la fórmula del ACSM para caminar en llano: 0,0005 kcal por kg y metro, solo lo que se gasta por encima del reposo. La edad no cambia este gasto (solo el de reposo).
 
 ```
-PC (sync/)  ── login en Garmin (una vez) ──  da a la web su acceso (tokens, sin contraseña) + 90 días  ──▶  web (Netlify)
-web (Netlify) ── cada 15 min y con el botón Actualizar ── lee Garmin sola ──▶  tú, desde el móvil, con mail y web_password
+web (Netlify) ── entra en Garmin con las variables mail y password ── lee tus datos cada 15 min y con el botón Actualizar
+tú, desde el móvil ── web_password ──▶  web (Netlify)        (el PC no hace falta)
 ```
 
 - `web/`: la web. React + Vite, Functions de `/api` en TypeScript y datos en Netlify Blobs.
 - `sync/`: el sincronizador del PC (Python).
 
-Garmin no tiene API pública para particulares. Su **login** está detrás de una protección antibots que solo se pasa desde el PC (con la librería `garminconnect`). Pero después del login, leer los datos y renovar el acceso son peticiones normales. Por eso el PC hace el login una vez (`sync\sync.bat netlify`) y le pasa a la web los tokens de ese login: con ellos la web lee Garmin sola cada 15 minutos, aunque el PC esté apagado. La contraseña de Garmin nunca sale del PC.
+Garmin no tiene API pública para particulares. La web hace lo mismo que la app Garmin Connect del móvil: entra con tu mail y contraseña (variables de Netlify, solo en el servidor; nunca llegan al navegador) y guarda los tokens de esa sesión cifrados. Con ellos lee tus datos cada 15 minutos y renueva el acceso sola. Si Garmin lo corta, vuelve a entrar con la contraseña. Si Garmin rechaza la contraseña, espera una hora antes de reintentar, para no bloquear la cuenta.
 
-El acceso de la web se renueva solo cada día (dura 30 días sin usarse). Si Garmin lo cortara alguna vez, la web lo dice y basta con volver a ejecutar `sync\sync.bat netlify`.
+La primera vez la web solo tiene los últimos días: en cada lectura completa 14 días más del histórico, hasta 90 (unas 2 horas). Si tu cuenta de Garmin tiene verificación en dos pasos, la web no puede escribir el código: entonces ejecuta en el PC `sync\sync.bat netlify` (hace el login desde el PC y le pasa a la web sus tokens y el histórico).
 
 ## Configuración: el `.env`
 
@@ -30,7 +30,7 @@ password=tu-contraseña-de-garmin
 web_password=la-contraseña-para-entrar-en-la-web
 ```
 
-- `mail` y `password`: el sincronizador entra en Garmin con ellos desde el PC. La contraseña de Garmin no sale del PC: ni la web ni Netlify la tienen.
+- `mail` y `password`: tu cuenta de Garmin. La web (en Netlify) y el sincronizador del PC entran en Garmin con ellos.
 - `web_password`: la contraseña para entrar en la web (solo pide esa). Usa una distinta de la de Garmin.
 - Las claves internas (la firma de cada subida y la de la sesión) se calculan a partir de `mail` y `web_password`, en el PC y en la web, así que no hay nada más que configurar. Si cambias `web_password`, se cierran todas las sesiones de la web.
 - Si la contraseña tiene `#` o espacios al principio o al final, ponla entre comillas: `password="mi#clave"`.
@@ -59,17 +59,9 @@ Si tienes la verificación en dos pasos de Garmin, la primera sincronización te
 ## Ponerlo en Netlify
 
 1. Sube el proyecto a un repositorio y crea el sitio en Netlify desde él. `netlify.toml` ya indica la carpeta `web/`, el build y las Functions.
-2. En *Site configuration > Environment variables*, añade `mail` y `web_password` (los mismos del `.env`), marcados como secretos. La contraseña de Garmin **no** se pone en Netlify.
+2. En *Project configuration > Environment variables*, añade como secretos `mail` y `password` (tu cuenta de Garmin) y `web_password` (la contraseña para entrar en la web).
 3. Despliega.
-4. En el `.env` del PC, añade la dirección del sitio:
-   ```
-   web=https://tu-sitio.netlify.app
-   ```
-5. Dale a la web su acceso a Garmin y el histórico de 90 días (una vez):
-   ```
-   sync\sync.bat netlify
-   ```
-   Desde ese momento la web lee Garmin sola cada 15 minutos (función programada de Netlify). El PC ya no hace falta.
+   Desde ese momento la web lee Garmin sola cada 15 minutos (función programada de Netlify). El PC no hace falta.
 
 Opcional: `timezone=Europe/Madrid` en las variables de Netlify si vives en otra zona horaria (es la de por defecto).
 
@@ -91,8 +83,8 @@ El detalle de cada ejecución queda en `sync/data/sync.log`.
 
 | Dónde | Qué |
 |---|---|
-| Contraseña de Garmin | Solo en el `.env` del PC; solo la usa el sincronizador para entrar en Garmin. No llega a la web ni a Netlify |
-| Acceso de la web a Garmin | Tokens de un login propio de la web (no la contraseña), enviados firmados desde el PC y guardados cifrados (AES-256-GCM) en Netlify Blobs con una clave derivada de `web_password`. Nunca llegan al navegador |
+| Contraseña de Garmin | En el `.env` del PC y en la variable secreta `password` de Netlify. Solo la usan el servidor y el sincronizador para entrar en Garmin; nunca llega al navegador ni se guarda en los datos |
+| Acceso de la web a Garmin | Tokens del login de la web (o los que le pasa el PC con `sync.bat netlify`, firmados), guardados cifrados (AES-256-GCM) en Netlify Blobs con una clave derivada de `web_password`. Nunca llegan al navegador |
 | Login de la web | `mail` y `web_password`, en el `.env` y en variables secretas de Netlify. No hay registro: nadie puede crearse una cuenta |
 | Login | 5 fallos desde una IP la bloquean 15 min; 30 fallos en una hora bloquean el login 15 min. Las IP se guardan como hash |
 | Sesión | Cookie firmada `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`; caduca a los 30 min sin uso y a las 8 h; "Salir" o cambiar la contraseña cierra todas las sesiones |
@@ -101,7 +93,7 @@ El detalle de cada ejecución queda en `sync/data/sync.log`.
 | Garmin | Los tokens de Garmin no salen del PC y se guardan cifrados (Fernet), con la clave en el Administrador de credenciales de Windows |
 | Navegador | CSP sin código externo, HSTS, sin iframes, `noindex`, sin caché de la API |
 
-Ojo: las contraseñas quedan en texto plano en el `.env` del PC (y `web_password` también en Netlify). Quien acceda a tu PC tiene tu cuenta de Garmin; quien acceda a tu Netlify solo puede entrar en la web.
+Ojo: las contraseñas quedan en texto plano en el `.env` del PC y en las variables de Netlify. Quien acceda a tu PC o a tu cuenta de Netlify tiene tu cuenta de Garmin: protege ambos (en Netlify, mejor con verificación en dos pasos).
 
 ## Desarrollo
 

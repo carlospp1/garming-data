@@ -1,9 +1,9 @@
 /**
- * Garmin Connect read from the web itself (Netlify), with the tokens of a login the PC did for it once
- * (sync.bat netlify). The password of Garmin is never here.
+ * Garmin Connect read from the web itself (Netlify), without the PC.
  *
- * Only the login needs Garmin's anti-bot checks (the PC does it); the API calls and the token refresh are plain HTTPS
- * with the headers of the Garmin Connect app, as garminconnect does (sync/.venv/.../garminconnect/client).
+ * The web logs in by itself with the mail and password of its environment variables (the login of the Garmin Connect
+ * iOS app, as garminconnect's "mobile+requests" strategy), or uses the tokens the PC gave it (sync.bat netlify).
+ * The API calls and the token refresh are plain HTTPS with the headers of the Garmin Connect app.
  * The tokens are kept encrypted (AES-256-GCM, key derived from the sync key). Each refresh rotates the refresh token
  * (valid 30 days), so reading Garmin at least once a month keeps the access alive.
  */
@@ -27,8 +27,15 @@ export type Fetch = typeof fetch
 
 export class GarminAccessError extends Error {}
 
-export const NO_ACCESS = 'La web aún no tiene acceso a Garmin: en tu PC ejecuta sync\\sync.bat netlify.'
-export const ACCESS_LOST = 'Garmin ha cortado el acceso de la web: en tu PC ejecuta sync\\sync.bat netlify.'
+export const NO_ACCESS = 'La web no tiene acceso a Garmin: pon tu mail y contraseña de Garmin en las variables mail y password de Netlify.'
+export const ACCESS_LOST = 'Garmin ha cortado el acceso de la web y no hay contraseña de Garmin en Netlify (variable password) para volver a entrar.'
+export const WRONG_PASSWORD = 'Garmin no acepta el mail o la contraseña de las variables mail y password de Netlify.'
+export const MFA = 'Tu cuenta de Garmin pide código de verificación: la web no puede escribirlo. En tu PC ejecuta sync\\sync.bat netlify.'
+
+export interface GarminCredentials {
+    mail: string
+    password: string
+}
 
 const API = 'https://connectapi.garmin.com'
 const TOKEN_URL = 'https://diauth.garmin.com/di-oauth2-service/oauth/token'
@@ -43,7 +50,16 @@ const NATIVE_HEADERS = {
     'Accept-Language': 'en-US,en;q=0.9',
 }
 const TOKENS_KEY = 'garmin/tokens'
+const LOGIN_FAILED_KEY = 'garmin/login_failed_at'
 const REFRESH_BEFORE_MS = 60 * 60 * 1000
+// After a refused login, an hour before trying again: Garmin locks accounts that insist
+const LOGIN_COOLDOWN_MS = 60 * 60 * 1000
+
+const SSO = 'https://sso.garmin.com'
+const SSO_SERVICE = 'https://mobile.integration.garmin.com/gcm/ios'
+const SSO_USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
+const DI_CLIENT_IDS = ['GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2', 'GARMIN_CONNECT_MOBILE_ANDROID_DI_2024Q4', 'GARMIN_CONNECT_MOBILE_ANDROID_DI', 'GARMIN_CONNECT_MOBILE_IOS_DI']
+const DI_GRANT_TYPE = 'https://connectapi.garmin.com/di-oauth2-service/oauth/grant/service_ticket'
 
 // Garmin's daily summary -> our key: same as SUMMARY_FIELDS of sync/garmin_sync/garmin.py
 const SUMMARY_FIELDS: Record<string, string> = {
@@ -128,6 +144,108 @@ export function expiresAt(token: string): number {
     }
 }
 
+// ------------------------------------------------------------------ login
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Login of the Garmin Connect iOS app: its sign-in page (Garmin wants its cookies before the credentials), the
+ * credentials, and the service ticket exchanged for the tokens of the app.
+ */
+export async function garminLogin(credentials: GarminCredentials, fetcher: Fetch, pause = 2000): Promise<GarminTokens> {
+    const cookies = new Map<string, string>()
+    const keep = (response: Response) => {
+        for (const line of response.headers.getSetCookie?.() ?? []) {
+            const pair = line.split(';')[0]
+            const at = pair.indexOf('=')
+            if (at > 0) cookies.set(pair.slice(0, at).trim(), pair.slice(at + 1))
+        }
+    }
+    const cookieHeader = () => [...cookies].map(([key, value]) => `${key}=${value}`).join('; ')
+
+    const signIn = `${SSO}/mobile/sso/en_US/sign-in?${new URLSearchParams({ clientId: 'GCM_IOS_DARK', service: SSO_SERVICE })}`
+    const page = await fetcher(signIn, {
+        headers: { 'User-Agent': SSO_USER_AGENT, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' },
+    })
+    if (!page.ok) throw new Error(`Garmin no deja abrir su login desde la web (${page.status}).`)
+    keep(page)
+    // As a person: a moment between opening the page and sending the form
+    await wait(pause)
+
+    const response = await fetcher(`${SSO}/mobile/api/login?${new URLSearchParams({ clientId: 'GCM_IOS_DARK', locale: 'en-US', service: SSO_SERVICE })}`, {
+        method: 'POST',
+        headers: {
+            'User-Agent': SSO_USER_AGENT,
+            Accept: 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Content-Type': 'application/json',
+            Origin: SSO,
+            Referer: signIn,
+            Cookie: cookieHeader(),
+        },
+        body: JSON.stringify({ username: credentials.mail, password: credentials.password, rememberMe: true, captchaToken: '' }),
+    })
+    let result: { responseStatus?: { type?: string }; serviceTicketId?: string } = {}
+    try {
+        result = await response.json()
+    } catch {
+        // Not JSON: a bot challenge
+    }
+    const type = result.responseStatus?.type
+    if (type === 'INVALID_USERNAME_PASSWORD') throw new GarminAccessError(WRONG_PASSWORD)
+    if (type === 'MFA_REQUIRED') throw new GarminAccessError(MFA)
+    if (type !== 'SUCCESSFUL' || !result.serviceTicketId) {
+        throw new Error(`Garmin no deja entrar desde la web ahora (${response.status}${type ? `, ${type}` : ''}). Se reintenta en una hora.`)
+    }
+
+    for (const clientId of DI_CLIENT_IDS) {
+        const exchange = await fetcher(TOKEN_URL, {
+            method: 'POST',
+            headers: {
+                ...NATIVE_HEADERS,
+                Authorization: `Basic ${Buffer.from(`${clientId}:`).toString('base64')}`,
+                Accept: 'application/json,text/html;q=0.9,*/*;q=0.8',
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Cache-Control': 'no-cache',
+            },
+            body: new URLSearchParams({ client_id: clientId, service_ticket: result.serviceTicketId, grant_type: DI_GRANT_TYPE, service_url: SSO_SERVICE }),
+        })
+        if (!exchange.ok) continue
+        const data = (await exchange.json()) as { access_token?: string; refresh_token?: string }
+        const tokens = parseTokens({ di_token: data.access_token, di_refresh_token: data.refresh_token, di_client_id: clientIdOf(data.access_token ?? '') || clientId })
+        if (tokens) return tokens
+    }
+    throw new Error('Garmin no ha dado acceso tras el login.')
+}
+
+/** The client id inside the access token (garminconnect does the same). */
+function clientIdOf(token: string): string {
+    try {
+        const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+        return typeof payload.client_id === 'string' ? payload.client_id : ''
+    } catch {
+        return ''
+    }
+}
+
+/** A new login with the credentials, at most once an hour after a refused one; the tokens are saved. */
+async function loginAndSave(kv: KV, secret: string, credentials: GarminCredentials | undefined, fetcher: Fetch, now: () => number, lost: boolean): Promise<GarminTokens> {
+    if (!credentials?.mail || !credentials.password) throw new GarminAccessError(lost ? ACCESS_LOST : NO_ACCESS)
+    const failedAt = (await kv.get<number>(LOGIN_FAILED_KEY)) ?? 0
+    if (now() - failedAt < LOGIN_COOLDOWN_MS) {
+        const minutes = Math.ceil((failedAt + LOGIN_COOLDOWN_MS - now()) / 60_000)
+        throw new GarminAccessError(`Garmin rechazó el último intento de entrar: se reintenta en ${minutes} min.`)
+    }
+    try {
+        const tokens = await garminLogin(credentials, fetcher)
+        await saveTokens(kv, secret, tokens)
+        return tokens
+    } catch (error) {
+        await kv.set(LOGIN_FAILED_KEY, now())
+        throw error
+    }
+}
+
 // ------------------------------------------------------------------ client
 
 export class GarminClient {
@@ -140,15 +258,19 @@ export class GarminClient {
         tokens: GarminTokens,
         private fetcher: Fetch,
         private now: () => number,
+        private credentials?: GarminCredentials,
     ) {
         this.tokens = tokens
     }
 
-    /** With the stored tokens, refreshed when they are about to expire. */
-    static async open(kv: KV, secret: string, fetcher: Fetch, now: () => number): Promise<GarminClient> {
-        const tokens = await loadTokens(kv, secret)
-        if (!tokens) throw new GarminAccessError(NO_ACCESS)
-        const client = new GarminClient(kv, secret, tokens, fetcher, now)
+    /**
+     * With the stored tokens, refreshed when they are about to expire; without them, or when Garmin no longer takes
+     * them, with a new login with the credentials.
+     */
+    static async open(kv: KV, secret: string, fetcher: Fetch, now: () => number, credentials?: GarminCredentials): Promise<GarminClient> {
+        const stored = await loadTokens(kv, secret)
+        const tokens = stored ?? (await loginAndSave(kv, secret, credentials, fetcher, now, false))
+        const client = new GarminClient(kv, secret, tokens, fetcher, now, credentials)
         if (expiresAt(tokens.di_token) - now() < REFRESH_BEFORE_MS) await client.refresh()
         return client
     }
@@ -173,7 +295,10 @@ export class GarminClient {
                 this.tokens = stored
                 return
             }
-            throw new GarminAccessError(response.status === 400 || response.status === 401 ? ACCESS_LOST : `Garmin no deja renovar el acceso (${response.status}).`)
+            if (response.status !== 400 && response.status !== 401) throw new Error(`Garmin no deja renovar el acceso (${response.status}).`)
+            // The refresh token is dead: a new login
+            this.tokens = await loginAndSave(this.kv, this.secret, this.credentials, this.fetcher, this.now, true)
+            return
         }
 
         const data = (await response.json()) as { access_token?: string; refresh_token?: string }
@@ -241,11 +366,10 @@ function summaryOf(raw: Record<string, unknown> | null): Record<string, number> 
 }
 
 /**
- * The last `days` days ending today (time zone of the user), as the sync of the PC builds them, validated like an
- * upload. Few days: each one is 2 calls (summary and 15-minute steps), all in parallel.
+ * The days of `dates` (consecutive, oldest first, at most 28), as the sync of the PC builds them, validated like an
+ * upload. Each day is 2 calls (summary and 15-minute steps), all in parallel.
  */
-export async function fetchDays(client: GarminClient, days: number, timeZone: string, now: number): Promise<DayRecord[]> {
-    const dates = datesEndingAt(todayIn(timeZone, now), days)
+export async function fetchDates(client: GarminClient, dates: string[], timeZone: string): Promise<DayRecord[]> {
     const [start, end] = [dates[0], dates[dates.length - 1]]
     const name = await client.name()
 
@@ -298,4 +422,9 @@ export async function fetchDays(client: GarminClient, days: number, timeZone: st
     )
 
     return parseIngest({ days: records })
+}
+
+/** The last `days` days ending today (time zone of the user). */
+export function fetchDays(client: GarminClient, days: number, timeZone: string, now: number): Promise<DayRecord[]> {
+    return fetchDates(client, datesEndingAt(todayIn(timeZone, now), days), timeZone)
 }

@@ -13,7 +13,7 @@
  */
 import { deriveSecret, hmac, normalizeMail, safeEqual, sameSecret, sha256 } from './crypto'
 import { clearSessionCookie, COOKIE_NAME, createSessionToken, readCookie, readSessionToken, SESSION_MAX_AGE, sessionCookie } from './session'
-import { Fetch, fetchDays, GarminAccessError, GarminClient, parseTokens, saveTokens } from './garmin'
+import { Fetch, fetchDates, GarminAccessError, GarminClient, parseTokens, saveTokens, todayIn } from './garmin'
 import { datesEndingAt, DayRecord, parseIngest, ValidationError, weekDates } from './steps'
 import type { KV } from './store'
 
@@ -25,11 +25,18 @@ export interface Env {
     weeklyGoal?: number
     /** Time zone of the user (timezone of the .env): what "today" is when the web reads Garmin */
     timeZone?: string
+    /** password of Garmin (variable password): the web logs in to Garmin by itself. Never sent to the browser */
+    garminPassword?: string
 }
 
 export const DEFAULT_TIME_ZONE = 'Europe/Madrid'
-/** Days the web reads from Garmin each time (the history comes from the PC once: sync.bat netlify) */
+/** Days the web reads from Garmin each time */
 export const GARMIN_DAYS = 3
+/** The history the web fills by itself, BACKFILL_DAYS older days on each reading */
+const HISTORY_DAYS = 90
+const BACKFILL_DAYS = 14
+/** The button waits for the history only when the reading was quick (the functions have a time limit) */
+const BACKFILL_IF_UNDER_MS = 4000
 
 export const DEFAULT_WEEKLY_GOAL = 70_000
 
@@ -295,17 +302,34 @@ export async function handleRefresh(request: Request, deps: Deps): Promise<Respo
 
 // ------------------------------------------------------------------ Garmin from the web
 
-/** Reads the last GARMIN_DAYS days from Garmin and saves them; its result is also kept for the dashboard. */
-export async function readGarmin(deps: Deps): Promise<{ ok: boolean; message: string }> {
+/**
+ * Reads the last GARMIN_DAYS days from Garmin and saves them, plus BACKFILL_DAYS older ones until the history has
+ * HISTORY_DAYS (`backfill`: always; else only when there is time). Its result is also kept for the dashboard.
+ */
+export async function readGarmin(deps: Deps, backfill = false): Promise<{ ok: boolean; message: string }> {
     const { sync } = await keysOf(deps.env)
+    const started = Date.now()
     const at = new Date(deps.now()).toISOString()
+    const timeZone = deps.env.timeZone || DEFAULT_TIME_ZONE
     try {
-        const client = await GarminClient.open(deps.kv, sync, deps.fetch ?? fetch, deps.now)
-        const days = await fetchDays(client, GARMIN_DAYS, deps.env.timeZone || DEFAULT_TIME_ZONE, deps.now())
+        const credentials = deps.env.garminPassword ? { mail: deps.env.mail, password: deps.env.garminPassword } : undefined
+        const client = await GarminClient.open(deps.kv, sync, deps.fetch ?? fetch, deps.now, credentials)
+        const today = todayIn(timeZone, deps.now())
+        const days = await fetchDates(client, datesEndingAt(today, GARMIN_DAYS), timeZone)
         await saveDays(deps, days)
+
+        if (backfill || Date.now() - started < BACKFILL_IF_UNDER_MS) {
+            const oldest = datesEndingAt(today, HISTORY_DAYS)[0]
+            const filledFrom = (await deps.kv.get<string>('garmin/history_from')) ?? days[0].date
+            if (filledFrom > oldest) {
+                const before = datesEndingAt(filledFrom, BACKFILL_DAYS + 1).slice(0, -1).filter((date) => date >= oldest)
+                await saveDays(deps, await fetchDates(client, before, timeZone))
+                await deps.kv.set('garmin/history_from', before[0])
+            }
+        }
         await deps.kv.set('garmin/status', { ok: true, at } satisfies GarminStatus)
-        const today = days[days.length - 1]
-        return { ok: true, message: `Actualizado desde Garmin. Hoy: ${new Intl.NumberFormat('es-ES', { useGrouping: 'always' }).format(today.total)} pasos.` }
+        const latest = days[days.length - 1]
+        return { ok: true, message: `Actualizado desde Garmin. Hoy: ${new Intl.NumberFormat('es-ES', { useGrouping: 'always' }).format(latest.total)} pasos.` }
     } catch (error) {
         const message = error instanceof GarminAccessError ? error.message : `No se pudo leer Garmin: ${(error as Error).message}`
         await deps.kv.set('garmin/status', { ok: false, at, error: message } satisfies GarminStatus)
@@ -313,10 +337,10 @@ export async function readGarmin(deps: Deps): Promise<{ ok: boolean; message: st
     }
 }
 
-/** Every 15 minutes (scheduled function): nothing to do until the PC has given the web its access. */
+/** Every 15 minutes (scheduled function): nothing to do without a way into Garmin (password or tokens). */
 export async function handleCron(deps: Deps): Promise<{ ok: boolean; message: string } | null> {
-    if (!envReady(deps.env) || !(await deps.kv.get('garmin/tokens'))) return null
-    return readGarmin(deps)
+    if (!envReady(deps.env) || (!deps.env.garminPassword && !(await deps.kv.get('garmin/tokens')))) return null
+    return readGarmin(deps, true)
 }
 
 /** The tokens of a Garmin login the PC did for the web (sync.bat netlify), signed like an upload. */
